@@ -5,7 +5,6 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -17,14 +16,16 @@ import jabs.ledgerdata.becp.BECPBlock;
 import jabs.ledgerdata.becp.MembershipSnapshot;
 import jabs.log.BECPCSVLogger;
 import jabs.network.node.nodes.becp.BECPNode;
+import jabs.consensus.algorithm.BECP;
 import jabs.scenario.BECPScenario;
+import jabs.network.stats.wan.WANNetworkStats;
 
 /**
  * Experiment 1:
  *
  * Simultaneous conflicting proposals at the same ledger height.
  *
- * Two nodes create different height-1 candidates at exactly the same
+ * Two or three nodes create different height-1 candidates at exactly the same
  * simulation time. Normal initial and continuous block generation are
  * disabled so that these are the only candidates introduced by the
  * workload.
@@ -37,25 +38,28 @@ public class ConflictingProposalsScenario extends BECPScenario {
     public static final int DEFAULT_NUM_NODES = 1000;
 
     private static final int CONFLICT_HEIGHT = 1;
-    private static final int PROPOSER_A_ID = 0;
-    private static final int PROPOSER_B_ID = 1;
+    private static final int PROPOSAL_COUNT = Integer.getInteger(
+            "jabs.conflicting.proposals", 2);
 
     private final long experimentSeed;
     private final int experimentNumNodes;
     private final double experimentDuration;
 
     private final File experimentDirectory;
-
+    private final String finalVoteReadiness = BECP.getFinalVoteReadinessMode();
     private BECPBlock candidateA;
     private BECPBlock candidateB;
+    private BECPBlock candidateC;
 
     private boolean conflictInjected = false;
     private double actualInjectionTime = Double.NaN;
 
     public ConflictingProposalsScenario(final String name, final long seed, final int numOfNodes, final double simulationStopTime) {
         super(name, seed, numOfNodes, simulationStopTime);
-        if (numOfNodes < 2) {
-            throw new IllegalArgumentException("Conflicting-proposals experiment requires at least two nodes.");
+        if ((PROPOSAL_COUNT != 2 && PROPOSAL_COUNT != 3)
+                || numOfNodes < PROPOSAL_COUNT) {
+            throw new IllegalArgumentException(
+                    "Use two or three proposals and at least that many nodes.");
         }
 
         if (simulationStopTime <= CONFLICT_INJECTION_TIME) {
@@ -67,9 +71,16 @@ public class ConflictingProposalsScenario extends BECPScenario {
         this.experimentDuration = simulationStopTime;
 
         this.experimentDirectory = new File(
-                        "output/journal/conflicting-proposals/"
-                        + "nodes-" + numOfNodes
-                        + "/seed-" + seed);
+                "output/journal/conflicting-proposals/"
+                + finalVoteReadiness
+                + "/recovery-" + BECP.RECOVERY_VERSION
+                + "/network-" + WANNetworkStats.DISTRIBUTION
+                + "/timeouts-pull-" + BECP.PULL_TIMEOUT
+                + "-repush-" + BECP.REPUSH_TIMEOUT
+                + "/duration-" + simulationStopTime
+                + "/proposals-" + PROPOSAL_COUNT
+                + "/nodes-" + numOfNodes
+                + "/seed-" + seed);
 
         if (!experimentDirectory.exists() && !experimentDirectory.mkdirs()) {
             throw new IllegalStateException("Could not create experiment output directory: " + experimentDirectory);
@@ -89,7 +100,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
     /**
      * Background block generation is disabled.
      *
-     * Experiment 1 contains exactly the two candidates injected at t=10 s.
+     * Experiment 1 contains only the configured candidates injected at t=10 s.
      */
     @Override
     protected boolean shouldGenerateContinuousBlock(final BECPNode node) {
@@ -112,75 +123,43 @@ public class ConflictingProposalsScenario extends BECPScenario {
     }
 
     /**
-     * Creates two different blocks with the same parent and same height.
+     * Creates the configured candidates with the same parent and same height.
      *
-     * Because both calls execute inside the same simulator event, the two
-     * blocks have the same simulation creation time.
+     * All generation calls execute inside one simulator event, so the
+     * candidates have the same simulation creation time.
      */
     private void injectConflictingProposals() {
         List<BECPNode> nodes = network.getAllNodes();
-        BECPNode proposerA = findNode(nodes, PROPOSER_A_ID);
-        BECPNode proposerB = findNode(nodes, PROPOSER_B_ID);
-        if (proposerA == null || proposerB == null) {
-            throw new IllegalStateException("Could not find the two experiment proposers.");
+        BECPBlock[] candidates = new BECPBlock[PROPOSAL_COUNT];
+        for (int id = 0; id < PROPOSAL_COUNT; id++) {
+            BECPNode proposer = findNode(nodes, id);
+            if (proposer == null
+                    || proposer.getCurrentPreferredBlock().getHeight() != 0
+                    || proposer.getBlockLocalCache().containsKey(CONFLICT_HEIGHT)) {
+                throw new IllegalStateException("Proposer is missing or not at Genesis: " + id);
+            }
+            generateNewBlock(proposer);
+            BECPBlock block = proposer.getBlockLocalCache().get(CONFLICT_HEIGHT);
+            if (block == null || block.getHeight() != CONFLICT_HEIGHT) {
+                throw new IllegalStateException("Failed to create candidate for proposer " + id);
+            }
+            for (int previous = 0; previous < id; previous++) {
+                if (block.getHash() == candidates[previous].getHash()
+                        || block.getParent().getHash()
+                           != candidates[previous].getParent().getHash()) {
+                    throw new IllegalStateException("Candidates must be distinct and share a parent.");
+                }
+            }
+            candidates[id] = block;
         }
-
-        if (proposerA.getCurrentPreferredBlock().getHeight() != 0 || proposerB.getCurrentPreferredBlock().getHeight() != 0) {
-            throw new IllegalStateException("Conflict injection expected both proposers " + "to still prefer Genesis.");
-        }
-
-        if (proposerA.getBlockLocalCache().containsKey(CONFLICT_HEIGHT) || proposerB.getBlockLocalCache().containsKey(CONFLICT_HEIGHT)) {
-            throw new IllegalStateException("Height 1 was already populated before " + "the conflict injection.");
-        }
-
-        /*
-         * Use exactly the same block-generation method as the normal
-         * BECP scenario.
-         */
-        generateNewBlock(proposerA);
-        generateNewBlock(proposerB);
-
-        candidateA = proposerA.getBlockLocalCache().get(CONFLICT_HEIGHT);
-        candidateB = proposerB.getBlockLocalCache().get(CONFLICT_HEIGHT);
-
-        if (candidateA == null || candidateB == null) {
-            throw new IllegalStateException("Failed to create both conflicting candidates.");
-        }
-
-        if (candidateA == candidateB || candidateA.getHash() == candidateB.getHash()) {
-            throw new IllegalStateException("Injected candidates are not distinct.");
-        }
-
-        if (candidateA.getHeight() != candidateB.getHeight()) {
-            throw new IllegalStateException( "Injected candidates are not at the same height.");
-        }
-
-        if (candidateA.getParent().getHash() != candidateB.getParent().getHash()) {
-            throw new IllegalStateException( "Injected candidates do not share the same parent.");
-        }
-
+        candidateA = candidates[0];
+        candidateB = candidates[1];
+        candidateC = PROPOSAL_COUNT == 3 ? candidates[2] : null;
         actualInjectionTime = simulator.getSimulationTime();
         conflictInjected = true;
-
-        System.out.println(
-                "[Experiment 1] Injected conflicting candidates "
-                + "A and B at height "
-                + candidateA.getHeight()
-                + " at simulation time "
-                + actualInjectionTime
-                + " s.");
-
-        System.out.println(
-                "[Experiment 1] Candidate A creator: "
-                + candidateA.getCreator().getNodeID()
-                + ", cycle: "
-                + candidateA.getCycleNumber());
-
-        System.out.println(
-                "[Experiment 1] Candidate B creator: "
-                + candidateB.getCreator().getNodeID()
-                + ", cycle: "
-                + candidateB.getCycleNumber());
+        System.out.println("[Experiment 1] Injected " + PROPOSAL_COUNT
+                + " conflicting candidates at height " + CONFLICT_HEIGHT
+                + " at simulation time " + actualInjectionTime + " s.");
     }
 
     private BECPNode findNode(final List<BECPNode> nodes, final int nodeId) {
@@ -220,11 +199,13 @@ public class ConflictingProposalsScenario extends BECPScenario {
         List<BECPNode> nodes = network.getAllNodes();
         int committedA = 0;
         int committedB = 0;
+        int committedC = 0;
         int committedOther = 0;
         int uncommitted = 0;
         Set<Hash> distinctCommittedHashes = Collections.newSetFromMap(new IdentityHashMap<>());
         int maximumConfirmationsA = 0;
         int maximumConfirmationsB = 0;
+        int maximumConfirmationsC = 0;
         int quorumSize = 0;
 
         for (BECPNode node : nodes) {
@@ -238,6 +219,8 @@ public class ConflictingProposalsScenario extends BECPScenario {
                     committedA++;
                 } else if ("B".equals(label)) {
                     committedB++;
+                } else if ("C".equals(label)) {
+                    committedC++;
                 } else {
                     committedOther++;
                 }
@@ -251,6 +234,11 @@ public class ConflictingProposalsScenario extends BECPScenario {
                 maximumConfirmationsB = Math.max(maximumConfirmationsB, node.getFinalConfirmationCount(CONFLICT_HEIGHT, candidateB));
             }
 
+            if (candidateC != null) {
+                maximumConfirmationsC = Math.max(maximumConfirmationsC,
+                        node.getFinalConfirmationCount(CONFLICT_HEIGHT, candidateC));
+            }
+
             MembershipSnapshot snapshot = node.getMembershipSnapshot(CONFLICT_HEIGHT);
 
             if (snapshot != null) {
@@ -258,11 +246,11 @@ public class ConflictingProposalsScenario extends BECPScenario {
             }
         }
 
-        int totalCommitted = committedA + committedB + committedOther;
+        int totalCommitted = committedA + committedB + committedC + committedOther;
         boolean progressObserved = totalCommitted > 0;
         boolean safetyPassed = baseSafetyOraclePassed && conflictInjected && distinctCommittedHashes.size() <= 1 && committedOther == 0;
 
-        String winner = determineWinner(committedA, committedB, committedOther);
+        String winner = determineWinner(committedA, committedB, committedC, committedOther);
         double averageCommitLatency = BECPScenario.consensusTimes
                         .stream()
                         .mapToDouble(Double::doubleValue)
@@ -284,6 +272,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
         writeSummary(
                 committedA,
                 committedB,
+                committedC,
                 committedOther,
                 uncommitted,
                 distinctCommittedHashes.size(),
@@ -293,6 +282,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
                 quorumSize,
                 maximumConfirmationsA,
                 maximumConfirmationsB,
+                maximumConfirmationsC,
                 averageCommitLatency,
                 minimumCommitLatency,
                 maximumCommitLatency,
@@ -333,15 +323,22 @@ public class ConflictingProposalsScenario extends BECPScenario {
             return "B";
         }
 
+        if (candidateC != null && hash == candidateC.getHash()) {
+            return "C";
+        }
+
         return "OTHER";
     }
 
-    private String determineWinner(final int committedA, final int committedB, final int committedOther) {
+    private String determineWinner(final int committedA, final int committedB,
+            final int committedC, final int committedOther) {
         if (committedOther > 0) {
             return "OTHER";
         }
 
-        if (committedA > 0 && committedB > 0) {
+        int winningCandidates = (committedA > 0 ? 1 : 0)
+                + (committedB > 0 ? 1 : 0) + (committedC > 0 ? 1 : 0);
+        if (winningCandidates > 1) {
             return "DIVERGENT";
         }
 
@@ -352,6 +349,9 @@ public class ConflictingProposalsScenario extends BECPScenario {
         if (committedB > 0) {
             return "B";
         }
+        if (committedC > 0) {
+            return "C";
+        }
 
         return "NONE";
     }
@@ -359,6 +359,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
     private void writeSummary(
             final int committedA,
             final int committedB,
+            final int committedC,
             final int committedOther,
             final int uncommitted,
             final int distinctCommittedCandidates,
@@ -368,6 +369,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
             final int quorumSize,
             final int maximumConfirmationsA,
             final int maximumConfirmationsB,
+            final int maximumConfirmationsC,
             final double averageCommitLatency,
             final double minimumCommitLatency,
             final double maximumCommitLatency,
@@ -378,6 +380,9 @@ public class ConflictingProposalsScenario extends BECPScenario {
         try (BufferedWriter writer = new BufferedWriter(new FileWriter(summaryFile, false))) {
             writer.write(
                     "experiment,"
+                    + "final_vote_readiness,"
+                    + "final_vote_wait_seconds,"
+                    + "proposal_count,"
                     + "seed,"
                     + "nodes,"
                     + "configured_duration,"
@@ -386,11 +391,14 @@ public class ConflictingProposalsScenario extends BECPScenario {
                     + "candidate_height,"
                     + "candidate_a_creator,"
                     + "candidate_b_creator,"
+                    + "candidate_c_creator,"
                     + "candidate_a_cycle,"
                     + "candidate_b_cycle,"
+                    + "candidate_c_cycle,"
                     + "quorum_size,"
                     + "committed_a_nodes,"
                     + "committed_b_nodes,"
+                    + "committed_c_nodes,"
                     + "committed_other_nodes,"
                     + "uncommitted_nodes,"
                     + "distinct_committed_candidates,"
@@ -399,6 +407,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
                     + "progress_observed,"
                     + "max_confirmations_a,"
                     + "max_confirmations_b,"
+                    + "max_confirmations_c,"
                     + "avg_commit_latency,"
                     + "min_commit_latency,"
                     + "max_commit_latency,"
@@ -410,6 +419,9 @@ public class ConflictingProposalsScenario extends BECPScenario {
             writer.newLine();
             writer.write(
                     "conflicting-proposals,"
+                    + finalVoteReadiness + ","
+                    + BECP.FINAL_VOTE_WAIT_SECONDS + ","
+                    + PROPOSAL_COUNT + ","
                     + experimentSeed + ","
                     + experimentNumNodes + ","
                     + experimentDuration + ","
@@ -418,11 +430,14 @@ public class ConflictingProposalsScenario extends BECPScenario {
                     + CONFLICT_HEIGHT + ","
                     + creatorId(candidateA) + ","
                     + creatorId(candidateB) + ","
+                    + creatorId(candidateC) + ","
                     + cycleNumber(candidateA) + ","
                     + cycleNumber(candidateB) + ","
+                    + cycleNumber(candidateC) + ","
                     + quorumSize + ","
                     + committedA + ","
                     + committedB + ","
+                    + committedC + ","
                     + committedOther + ","
                     + uncommitted + ","
                     + distinctCommittedCandidates + ","
@@ -431,6 +446,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
                     + progressObserved + ","
                     + maximumConfirmationsA + ","
                     + maximumConfirmationsB + ","
+                    + maximumConfirmationsC + ","
                     + averageCommitLatency + ","
                     + minimumCommitLatency + ","
                     + maximumCommitLatency + ","
@@ -453,6 +469,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
                     + "persistent_final_vote,"
                     + "confirmations_a,"
                     + "confirmations_b,"
+                    + "confirmations_c,"
                     + "last_confirmed_height,"
                     + "current_preferred_candidate");
 
@@ -462,6 +479,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
                 Hash finalVote = node.getPersistentFinalVote(CONFLICT_HEIGHT);
                 int confirmationsA = candidateA == null ? 0 : node.getFinalConfirmationCount(CONFLICT_HEIGHT, candidateA);
                 int confirmationsB = candidateB == null ? 0 : node.getFinalConfirmationCount(CONFLICT_HEIGHT, candidateB);
+                int confirmationsC = candidateC == null ? 0 : node.getFinalConfirmationCount(CONFLICT_HEIGHT, candidateC);
 
                 writer.write(
                         node.getNodeID() + ","
@@ -470,6 +488,7 @@ public class ConflictingProposalsScenario extends BECPScenario {
                         + labelForHash(finalVote) + ","
                         + confirmationsA + ","
                         + confirmationsB + ","
+                        + confirmationsC + ","
                         + node.getLastConfirmedBlock().getHeight() + ","
                         + labelForBlock(node.getCurrentPreferredBlock()));
 
@@ -481,7 +500,37 @@ public class ConflictingProposalsScenario extends BECPScenario {
     private void writeMetadata(final boolean safetyPassed, final boolean progressObserved, final String winner, final String failureMessage) throws IOException {
         File metadataFile = new File(experimentDirectory, "metadata.txt");
         try (BufferedWriter writer = new BufferedWriter(new FileWriter(metadataFile, false))) {
+            writer.write("recovery_version=" + BECP.RECOVERY_VERSION);
+            writer.newLine();
             writer.write("experiment=conflicting-proposals");
+            writer.newLine();
+            writer.write("final_vote_readiness=" + finalVoteReadiness);
+            writer.newLine();
+            writer.write("final_vote_wait_seconds=" + BECP.FINAL_VOTE_WAIT_SECONDS);
+            writer.newLine();
+            writer.write("fixed_wait_timer=first_local_observation_of_height");
+            writer.newLine();
+            writer.write("network_latency_distribution=" + WANNetworkStats.DISTRIBUTION);
+            writer.newLine();
+            writer.write("network_uniform_min_seconds=" + WANNetworkStats.MIN_LATENCY);
+            writer.newLine();
+            writer.write("network_uniform_max_seconds=" + WANNetworkStats.MAX_LATENCY);
+            writer.newLine();
+            writer.write("network_pareto_scale_seconds=" + WANNetworkStats.xm);
+            writer.newLine();
+            writer.write("network_pareto_shape=" + WANNetworkStats.alpha);
+            writer.newLine();
+            writer.write("proposal_count=" + PROPOSAL_COUNT);
+            writer.newLine();
+            writer.write("ssep=" + BECP.SSEP);
+            writer.newLine();
+            writer.write("reap_plus=" + BECP.REAP_PLUS);
+            writer.newLine();
+            writer.write("pull_timeout_cycles=" + BECP.PULL_TIMEOUT);
+            writer.newLine();
+            writer.write("repush_timeout_cycles=" + BECP.REPUSH_TIMEOUT);
+            writer.newLine();
+            writer.write("prompt_final_votes=" + Boolean.parseBoolean(System.getProperty("jabs.becp.promptFinalVotes", "true")));
             writer.newLine();
             writer.write("seed=" + experimentSeed);
             writer.newLine();
@@ -498,6 +547,8 @@ public class ConflictingProposalsScenario extends BECPScenario {
             writer.write("candidate_a_creator=" + creatorId(candidateA));
             writer.newLine();
             writer.write("candidate_b_creator=" + creatorId(candidateB));
+            writer.newLine();
+            writer.write("candidate_c_creator=" + creatorId(candidateC));
             writer.newLine();
             writer.write("safety_pass=" + safetyPassed);
             writer.newLine();

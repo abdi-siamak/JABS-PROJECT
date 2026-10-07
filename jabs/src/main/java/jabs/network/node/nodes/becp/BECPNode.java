@@ -23,7 +23,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
-
+import java.util.Set;
 
 public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	private final LinkedHashSet<BECPBlock> localLedger; // the local ledger of the node, or the blockchain.
@@ -46,6 +46,7 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
     private Multimap<BECPNode, Integer> historyCache; // keys:[nodeID, createdTime]-(EMP+ protocol)
     private HashMap<Integer, BECPBlock> blockLocalCache; //blockID -> block (PTP & ECP)
 	private HashMap<Integer, MembershipSnapshot> membershipSnapshots; // fixed M_h for each unresolved height
+	private Set<Integer> initialVotingMembers;
 	private HashMap<Integer, Hash> persistentFinalVotes; // V_i(h): durable final vote per height
     private HashSet<Integer> unavailableFinalVoteHeights; // heights whose durable vote state could not be restored
 	private HashMap<Integer, HashMap<Hash, BitSet>> finalConfirmations;
@@ -71,6 +72,7 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	private int joinCycle;
 	private HashSet<BECPNode> crashedNodes = new HashSet<>(); // (REAP+)
 	private HashSet<BECPNode> joinedNodes = new HashSet<>(); // (REAP+)
+	private final RecoveryMembership<BECPNode> recoveryMembership = new RecoveryMembership<>();
 	
     public static final BECPBlock BECP_GENESIS_BLOCK =
             new BECPBlock( 0, 0, 0, 0, null, 0, null, BECPBlock.State.COMMIT, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -173,18 +175,29 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 		return membershipSnapshots.get(height);
 	}
 
+	public void initializeVotingMembership(Set<Integer> memberIds) {
+		if (initialVotingMembers != null || !membershipSnapshots.isEmpty()
+				|| !persistentFinalVotes.isEmpty() || !finalConfirmations.isEmpty()
+				|| !unavailableFinalVoteHeights.isEmpty()) {
+			throw new IllegalStateException("Voting membership must be initialized once before protocol activity.");
+		}
+		if (memberIds == null || memberIds.isEmpty() || !memberIds.contains(getNodeID()) || memberIds.stream().anyMatch(id -> id == null || id < 0)) {
+			throw new IllegalArgumentException("Voting membership must contain valid IDs, including this node.");
+		}
+		initialVotingMembers = Set.copyOf(memberIds);
+	}
+
 	public MembershipSnapshot getOrCreateMembershipSnapshot(int height) {
 		MembershipSnapshot existingSnapshot = membershipSnapshots.get(height);
 		if (existingSnapshot != null) {
 			return existingSnapshot;
 		}
 
-		HashSet<Integer> memberIds = new HashSet<>();
-		for (Object networkNode : this.getNetwork().getAllNodes()) {
-			memberIds.add(((Node) networkNode).getNodeID());
+		if (initialVotingMembers == null) {
+			throw new IllegalStateException("Initial voting membership is not configured.");
 		}
 
-		MembershipSnapshot newSnapshot = new MembershipSnapshot(height, memberIds);
+		MembershipSnapshot newSnapshot = new MembershipSnapshot(height, initialVotingMembers);
 		addMembershipSnapshot(newSnapshot);
 
 		return newSnapshot;
@@ -193,6 +206,9 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	public void addMembershipSnapshot(MembershipSnapshot snapshot) {
 		if (snapshot == null) {
 			throw new IllegalArgumentException("Membership snapshot cannot be null.");
+		}
+		if (initialVotingMembers != null && !initialVotingMembers.equals(snapshot.getMemberIds())) {
+			throw new IllegalStateException("Snapshot must use the initial voting membership.");
 		}
 		int height = snapshot.getHeight();
 		MembershipSnapshot existingSnapshot = membershipSnapshots.get(height);
@@ -461,13 +477,46 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
      * 
      * @return The estimated value calculated based on the internal value and weight.
      */
-    public double getEstimation() { 
-    	return (value/weight)-crashedNodes.size()+joinedNodes.size(); 
-    } 
+	public double getEstimation() {
+		if (BECP.REAP_PLUS) {
+			return (value / weight) - crashedNodes.size();
+		}
+
+		return (value / weight) - crashedNodes.size() + joinedNodes.size();
+	}
+
+	public RecoveryMembership.Snapshot<BECPNode> snapshotRecoveryMembership() {
+		RecoveryMembership.Snapshot<BECPNode> snapshot = recoveryMembership.snapshot(this);
+		refreshRecoverySuspicions();
+
+		return snapshot;
+	}
+
+	public void mergeRecoveryMembership(RecoveryMembership.Snapshot<BECPNode> snapshot) {
+		if (snapshot != null && snapshot.sender() != null) {
+			recoveryMembership.merge(snapshot);
+			refreshRecoverySuspicions();
+		}
+	}
+
+	public long getLastObservedRecoveryHeartbeat(BECPNode member) {
+		return recoveryMembership.lastObservedHeartbeat(member);
+	}
+
+	public void suspectRecoveryMember(BECPNode member, long observedHeartbeat) {
+		recoveryMembership.suspect(member, observedHeartbeat);
+		refreshRecoverySuspicions();
+	}
+
+	private void refreshRecoverySuspicions() {
+		crashedNodes.clear();
+		crashedNodes.addAll(recoveryMembership.suspectedMembers());
+	}
     
     public boolean getCriticalPushFlag(){
         return criticalPushFlag;
     }
+	
     public HashMap<Key, RecoveryEntry> getRecoveryCache(){ return recoveryCache; }
 	public HashMap<RecoveryExchangeId, RecoveryEntry> getRecoveryExchangeCache() {
     	return recoveryExchangeCache;

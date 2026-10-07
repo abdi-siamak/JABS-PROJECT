@@ -60,6 +60,7 @@ def main():
         "output",
         "journal",
         "partition-50-50",
+        os.environ.get("PARTITION_LABEL", ""),
         f"nodes-{nodes}",
     )
 

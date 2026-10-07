@@ -60,21 +60,50 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
     public static final boolean SSEP = Boolean.parseBoolean(System.getProperty("jabs.becp.ssep", "true")); // System Size Protocol (estimation protocol)
     public static final boolean REAP = false; // Robust Epidemic Aggregation Protocol (estimation and fail detection protocol) [Note: Still not functional for consensus]
     public static final boolean REAP_PLUS = Boolean.parseBoolean(System.getProperty("jabs.becp.reapPlus", "false")); // Robust Epidemic Aggregation Protocol-Plus
-    public static final boolean ARP = false; // Adaptive Restart Protocol (an adaptive restart mechanism for continuous epidemic systems)
+    public static final String RECOVERY_VERSION = "late-outcome-v1"; //******* */
+	public static final boolean ARP = false; // Adaptive Restart Protocol (an adaptive restart mechanism for continuous epidemic systems)
     //----------Membership Protocols---------------
     public static final boolean NCP = true; // Node Cache Protocol
     public static final boolean EMP = false; // Expander Membership Protocol
     public static final boolean EMP_PLUS = false; // Expander Membership Protocol-Plus
     //----------Consensus Protocols----------------
     public static final boolean PTP = true; // Phase Transition Protocol (Information Dissemination consensus protocol)
-    public static final boolean ECP = false; // Epidemic Consensus Protocol (Data Aggregation consensus protocol)-Maximum number of blocks should be 1.
+	private static final boolean PROMPT_FINAL_VOTES = Boolean.parseBoolean(System.getProperty("jabs.becp.promptFinalVotes", "true"));
+	public static final boolean PTP_VOTE_GATE = Boolean.parseBoolean(System.getProperty("jabs.becp.ptpVoteGate", "true"));
+	public static final double FINAL_VOTE_WAIT_SECONDS = Double.parseDouble(System.getProperty("jabs.becp.finalVoteWaitSeconds", "0.0"));
+	static {
+		if (!Double.isFinite(FINAL_VOTE_WAIT_SECONDS) || FINAL_VOTE_WAIT_SECONDS < 0.0) {
+			throw new IllegalArgumentException("Final-vote waiting time must be finite and non-negative.");
+		}
+		if (PTP_VOTE_GATE && FINAL_VOTE_WAIT_SECONDS > 0.0) {
+			throw new IllegalArgumentException("Fixed-wait control requires jabs.becp.ptpVoteGate=false.");
+		}
+		if (!PTP_VOTE_GATE && !PROMPT_FINAL_VOTES) {
+			throw new IllegalArgumentException("Immediate and fixed-wait voting require jabs.becp.promptFinalVotes=true.");
+		}
+	}
+
+	public static String getFinalVoteReadinessMode() {
+		if (PTP_VOTE_GATE) return "ptp";
+		return FINAL_VOTE_WAIT_SECONDS > 0.0
+				? "fixed-wait-" + Double.toString(FINAL_VOTE_WAIT_SECONDS)
+				: "immediate";
+	}
+	public static final boolean ECP = false; // Epidemic Consensus Protocol (Data Aggregation consensus protocol)-Maximum number of blocks should be 1.
     //--------------------------------------------------------------------------------------------------
     private static final double EPSILON_1 = 0.05d; // (ECP, REAP, PTP, ARP) - Error value (epsilon) for estimation.
     private static final double EPSILON_2 = 0.05d; // (ECP, ARP) - Error value (epsilon) for estimation.
     private static final int MIN_CONSECUTIVE_CYCLES_THRESHOLD = 5; // (ECP, REAP, PTP, ARP) - Minimum number of consecutive cycles threshold.
-    private static final int REPUSH_TIMEOUT = 2; // (REAP & REAP+ protocols) - Maximum timeout value in cycles. (minimum value should = 2)
-    public static final int PULL_TIMEOUT = 1; // (REAP+ protocol) - Maximum wait time value in cycles for a Pull message (PULL_TIMEOUT < REPUSH_TIMEOUT).
-    public static final int QUEUE_SIZE = 10; // (ECP, REAP, ARP)
+    
+	public static final int REPUSH_TIMEOUT = Integer.getInteger("jabs.becp.repushTimeoutCycles", 2);
+	public static final int PULL_TIMEOUT = Integer.getInteger("jabs.becp.pullTimeoutCycles", 1);
+	static {
+		if (PULL_TIMEOUT < 1 || REPUSH_TIMEOUT <= PULL_TIMEOUT) {
+			throw new IllegalArgumentException("Recovery timeouts require 1 <= Pull timeout < RePush timeout.");
+		}
+	}
+
+	public static final int QUEUE_SIZE = 10; // (ECP, REAP, ARP)
     public static final int NUMBER_OF_PROCESSES = 5; // (ARP) - Number of processes working in parallel.
     public static final int WAIT_INFORM_TIME = 5; // (REAP+) Duration (in cycles) a node should wait before informing others with the corrected system size.
     public static final int HL = 2; // (EMP+) History cache item lifetime (number of cycles)
@@ -98,6 +127,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 	private int consensusCyclesARP;
 	private HashMap<BECPBlock, Integer> propagationCyclesPTP = new HashMap<>(); //(PTP protocol)
 	private HashMap<BECPBlock, Integer> agreementCyclesPTP = new HashMap<>(); //(PTP protocol)
+	private final Map<Integer, Double> finalVoteFirstSeenTimes = new HashMap<>();
 	private int ConvergedCycles; // (REAP protocol)
 	private HashSet<Integer> removedCachedBlocks = new HashSet<>();
     private Stack<ArrayList<BECPNode>> arrayListPool1 = new Stack<>(); //(NCP) for local neighbor cache.
@@ -173,6 +203,14 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
             sender = (BECPNode) gossip.getSender();
             blockGossip = (BECPBlockGossip<B>) gossip;
             peer = (BECPNode) this.peerBlockchainNode;
+
+			if (REAP_PLUS && blockGossip.getRecoveryMembership() != null) {
+				if (blockGossip.getRecoveryMembership().sender() != sender) {
+					throw new IllegalStateException("Recovery membership evidence has the wrong sender.");
+				}
+				peer.mergeRecoveryMembership(blockGossip.getRecoveryMembership());
+			}
+
             switch (blockGossip.getGossipType()){
                 case PUSH:
                     senderPush = (BECPPush<B>) blockGossip;
@@ -212,88 +250,53 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                         }
                         //##### REAP (Robust Epidemic Aggregation Protocol)#####//
                         //***** REAP_PLUS (Robust Epidemic Aggregation Protocol)*****//
-                        if (REAP_PLUS) {
-                        	RecoveryExchangeId recoveryExchangeId = senderPush.getRecoveryExchangeId();
-                        	if(senderPush.getCriticalPushFlag()) {
+						if (REAP_PLUS) {
+							RecoveryExchangeId recoveryExchangeId = senderPush.getRecoveryExchangeId();
+							if (senderPush.getCriticalPushFlag()) {
 								if (recoveryExchangeId == null) {
 									throw new IllegalStateException("Critical REAP+ Push has no recovery exchange ID.");
 								}
-								/*
-								* The exchange ID must identify the node that originally
-								* created this Push.
-								*/
 								if (recoveryExchangeId.getSenderNodeId() != senderPush.getSender().getNodeID()) {
 									throw new IllegalStateException(
 											"Recovery exchange "
-											+ recoveryExchangeId
-											+ " does not match Push sender "
-											+ senderPush.getSender().getNodeID()
-											+ ".");
+													+ recoveryExchangeId
+													+ " does not match Push sender "
+													+ senderPush.getSender().getNodeID()
+													+ ".");
 								}
-								if (!peer.getRecoveryExchangeCache().containsKey(recoveryExchangeId) && peer.isRecoveryExchangeCompleted(recoveryExchangeId)) {
-									break;
-								}
-								/*
-								* A RePush is meaningful only if this receiver already
-								* knows the corresponding original exchange.
-								*
-								* If the original Push never arrived, the sender may have
-								* already restored its mass. Treating this RePush as a new
-								* Push would duplicate that mass.
-								*/
-								if (senderPush.isRecoveryRePush() && !peer.getRecoveryExchangeCache().containsKey(recoveryExchangeId)) {
-									break;
-								}
-								if (peer.getRecoveryExchangeCache().containsKey(recoveryExchangeId)) {
-									RecoveryEntry recoveryEntry = peer.getRecoveryExchangeCache().get(recoveryExchangeId);
-									/*
-									* The exchange is already known.
-									*
-									* If this is merely a duplicate of the original Push,
-									* ignore it completely. Only an explicitly marked
-									* RePush is allowed to drive recovery state.
-									*/
-									if (!senderPush.isRecoveryRePush()) {
-										break;
-									}
-									/*
-									* A terminal entry is a tombstone.
-									* Delayed or duplicate messages for the same exchange must never make it active again.
-									*/
-									if (recoveryEntry.isRecoveryExchangeTerminal()) {
-										break;
-									}
-									if (senderPush.isReceivedPull()) {
-										/*
-										* The sender received our Pull and acknowledged the
-										* exchange with a RePush.
-										*
-										* Keep the entry as a MERGED tombstone instead of
-										* deleting it.
-										*/
-										recoveryEntry.transitionRecoveryExchangeState(RecoveryExchangeState.MERGED);
+
+								RecoveryEntry recoveryEntry = peer.getRecoveryExchangeCache().get(recoveryExchangeId);
+								if (senderPush.isRecoveryRePush()) {
+									if (recoveryEntry != null && !recoveryEntry.isRecoveryExchangeTerminal()) {
+										int correction = recoveryEntry.resolveFromSender(senderPush.isReceivedPull());
+										applyReceiverRecoveryCorrection(peer, recoveryEntry, correction);
+										tempCrashedEvents_2.remove(recoveryEntry);
 										recoveryEntry.clearReplicaState();
 										peer.markRecoveryExchangeCompleted(recoveryExchangeId);
 										peer.getRecoveryExchangeCache().remove(recoveryExchangeId);
-									} else {
-										/*
-										* Notification RePush: sender did not receive the Pull.
-										* Keep the exchange PENDING but make restoration imminent.
-										*/
-										recoveryEntry.setTimeout(1);
+									} else if (recoveryEntry == null && !senderPush.isReceivedPull()) {
+										// An abort may arrive before its original Push.
+										peer.markRecoveryExchangeCompleted(recoveryExchangeId);
 									}
 
 									break;
 								}
-                        	}
-                        	
-                        	peer.getCrashedNodes().addAll(senderPush.getCrashedNodes()); // update the list of crashed nodes.
-                       	 	peer.getJoinedNodes().addAll(senderPush.getJoinedNodes()); // update the list of joined nodes.
-                        	peerValue = peer.getValue()/2;
-                       	 	peerWeight = peer.getWeight()/2;
-                       	 	peer.setValue(peerValue);
-                       	 	peer.setWeight(peerWeight);
-                        }
+
+								if (recoveryEntry != null || peer.isRecoveryExchangeCompleted(recoveryExchangeId)) {
+									// Ignore a duplicate original Push.
+									break;
+								}
+							}
+
+							if (senderPush.getJoinedNodes() != null) {
+								peer.getJoinedNodes().addAll(senderPush.getJoinedNodes());
+							}
+
+							peerValue = peer.getValue() / 2;
+							peerWeight = peer.getWeight() / 2;
+							peer.setValue(peerValue);
+							peer.setWeight(peerWeight);
+						}
                         //##### REAP_PLUS (Robust Epidemic Aggregation Protocol)#####//
                         //***** ARP (Adaptive Restart Protocol)*****//
                         if(ARP) {
@@ -800,9 +803,10 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                             	resolveDuplication(blockSender, peer);
                             }
 							for (BECPConfirmationBitmap confirmationBitmap : senderPush.getFinalConfirmationBitmaps()) {
-								BECPBlock localBlock = peer.getBlockLocalCache().get(confirmationBitmap.getHeight());
-								if (localBlock != null && localBlock.getHash() == confirmationBitmap.getBlockHash()) {
-									peer.mergeFinalConfirmationBitmap(localBlock, confirmationBitmap);
+								BECPBlock incomingBlock = senderBlockLocalCache.get(confirmationBitmap.getHeight());
+								if (incomingBlock != null && incomingBlock.getHash() == confirmationBitmap.getBlockHash()) {
+									peer.mergeFinalConfirmationBitmap(incomingBlock, confirmationBitmap);
+									learnQuorumCandidate(incomingBlock, peer);
 								}
 							}
                         }
@@ -877,7 +881,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 					}
 
 					peer.recordFinalConfirmation(confirmationHeight, confirmationBlock, confirmerNodeId);
-				
+					learnQuorumCandidate(confirmationBlock, peer);
 					break;
 				
                 case PULL:
@@ -994,6 +998,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                     			peer.isCrashed = false;
                     			agreementCyclesPTP.clear();
                     			propagationCyclesPTP.clear();
+								finalVoteFirstSeenTimes.clear();
                     			tempCrashedEvents_1.clear();
                     			tempCrashedEvents_2.clear();
 								mergeRecoveredLedger(peer, senderPull.getLocalLedger());
@@ -1023,8 +1028,9 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                                 peer.setValue(peerValue + senderValue);
                                 peer.setWeight(peerWeight + senderWeight);
                     		}
-                        	peer.getCrashedNodes().addAll(senderPull.getCrashedNodes()); // update the list of crashed nodes.
-                        	peer.getJoinedNodes().addAll(senderPull.getJoinedNodes()); // update the list of joined nodes.
+							if (senderPull.getJoinedNodes() != null) {
+								peer.getJoinedNodes().addAll(senderPull.getJoinedNodes());
+							}
                         }
                         //##### REAP_PLUS (Robust Epidemic Aggregation Protocol)#####//
                         //***** ARP (Adaptive Restart Protocol)*****//
@@ -1117,9 +1123,10 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 								}
 							}
 							for (BECPConfirmationBitmap confirmationBitmap : senderPull.getFinalConfirmationBitmaps()) {
-								BECPBlock localBlock = peer.getBlockLocalCache().get(confirmationBitmap.getHeight());
-								if (localBlock != null && localBlock.getHash() == confirmationBitmap.getBlockHash()) {
-									peer.mergeFinalConfirmationBitmap(localBlock, confirmationBitmap);
+								BECPBlock incomingBlock = senderBlockLocalCache.get(confirmationBitmap.getHeight());
+								if (incomingBlock != null && incomingBlock.getHash() == confirmationBitmap.getBlockHash()) {
+									peer.mergeFinalConfirmationBitmap(incomingBlock, confirmationBitmap);
+									learnQuorumCandidate(incomingBlock, peer);
 								}
 							}
                         }
@@ -1168,8 +1175,51 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                     }
                     break;
             }
+			if (PTP) advanceReadyFinalConfirmations(peer);
         }
     }
+
+	private static void applyReceiverRecoveryCorrection(BECPNode peer, RecoveryEntry entry, int direction) {
+		if (direction == 0) {
+			return;
+		}
+		peer.setValue(peer.getValue() + direction * (entry.getReplicaValue() - entry.getIncomingPushValue()));
+		peer.setWeight(peer.getWeight() + direction * (entry.getReplicaWeight() - entry.getIncomingPushWeight()));
+		Set<Integer> heights = new HashSet<>(entry.getReplicaBlockCache().keySet());
+		heights.addAll(entry.getIncomingPushBlockCache().keySet());
+		for (Integer height : heights) {
+			BECPBlock block = peer.getBlockLocalCache().get(height);
+			if (block == null) {
+				continue;
+			}
+			ReplicaBlock pull = entry.getReplicaBlockCache().get(height);
+			ReplicaBlock push = entry.getIncomingPushBlockCache().get(height);
+
+			double vp = 0.0;
+			double wp = 0.0;
+			double va = 0.0;
+			double wa = 0.0;
+
+			if (pull != null && pull.getBlockHash() == block.getHash()) {
+				vp += pull.getVPropagation();
+				wp += pull.getWPropagation();
+				va += pull.getVAgreement();
+				wa += pull.getWAgreement();
+			}
+
+			if (push != null && push.getBlockHash() == block.getHash()) {
+				vp -= push.getVPropagation();
+				wp -= push.getWPropagation();
+				va -= push.getVAgreement();
+				wa -= push.getWAgreement();
+			}
+
+			block.setVPropagation(block.getVPropagation() + direction * vp);
+			block.setWPropagation(block.getWPropagation() + direction * wp);
+			block.setVAgreement(block.getVAgreement() + direction * va);
+			block.setWAgreement(block.getWAgreement() + direction * wa);
+		}
+	}
 
 	public void newCycle(final BECPNode peer){
 		HashMap<Integer, BECPBlock> peerBlockLocalCache = peer.getBlockLocalCache();
@@ -1192,7 +1242,30 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
     	ArrayList<PushEntry> temp = new ArrayList<>();
     	ArrayList<Key> temp2 = new ArrayList<>();
     	peer.addCycleNumber(1);
+
+		if (Boolean.getBoolean("jabs.becp.tracePtpReadiness") && peer.getNodeID() == 0 && peer.getCycleNumber() % 10 == 0) {
+			BECPBlock block = peer.getBlockLocalCache().get(1);
+			Map<String, Integer> phaseCounts = new TreeMap<>();
+			for (Object item : peer.getNetwork().getAllNodes()) {
+				BECPNode n = (BECPNode) item;
+				BECPBlock b = n.getBlockLocalCache().get(1);
+				String phase = b == null ? "NONE" : b.getState().name();
+				phaseCounts.merge(phase, 1, Integer::sum);
+			}
+			System.out.println("PTP_DIAG"
+					+ " time=" + currentTime
+					+ " raw_size=" + (peer.getValue() / peer.getWeight())
+					+ " active_size=" + peer.getEstimation()
+					+ " suspected=" + peer.getCrashedNodes().size()
+					+ " joined=" + peer.getJoinedNodes().size()
+					+ " phase=" + (block == null ? "NONE" : block.getState())
+					+ " propagation=" + (block == null ? Double.NaN : block.getVPropagation() / block.getWPropagation())
+					+ " agreement=" + (block == null ? Double.NaN : block.getVAgreement() / block.getWAgreement())
+					+ " phase_counts=" + phaseCounts);
+		}
     	//System.out.println(peer.getValue()+"  "+peer.getWeight()+"  "+peer.getEstimation());
+
+		if (PTP) advanceReadyFinalConfirmations(peer);
     	//***** SSEP (System Size Estimation Protocol)*****//
         if (SSEP) {
             peerValue = peer.getValue()/2;
@@ -1223,7 +1296,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
             	boolean correctSystemSize = true;
             	for(BECPBlock tempBlock:tempJoinedEvent.keySet()) {
             		BECPBlock peerCashBlock = peer.getBlockLocalCache().get(tempBlock.getHeight());
-        			if(peerCashBlock.getState()!=BECPBlock.State.COMMIT) {
+        			if (peerCashBlock != null && peerCashBlock.getHash() == tempBlock.getHash() && peerCashBlock.getState() != BECPBlock.State.COMMIT) {
         				correctSystemSize = false;
         				break;
         			}
@@ -1254,9 +1327,14 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
               	boolean correctSystemSize = true;
               	BECPNode crashedNode = nodeBlocksMap.keySet().iterator().next();
               	ArrayList<BECPBlock> tempBlocks = nodeBlocksMap.get(crashedNode);
+				if (peer.getLastObservedRecoveryHeartbeat(crashedNode) > crashEvent.getKey().getSuspectedHeartbeat()) {
+					iterator_1.remove();
+					WAIT_INFORM_TIMS.remove(crashedNode);
+					continue;
+				}
             	for(BECPBlock tempBlock:tempBlocks) {
             		BECPBlock peerCashBlock = peer.getBlockLocalCache().get(tempBlock.getHeight());
-            		if(peerCashBlock.getState()!=BECPBlock.State.COMMIT) {
+            		if (peerCashBlock != null && peerCashBlock.getHash() == tempBlock.getHash() && peerCashBlock.getState() != BECPBlock.State.COMMIT) {
             			correctSystemSize = false;
             			break;
             		}
@@ -1270,7 +1348,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
             		}
             		
             		if(WAIT_INFORM_TIMS.get(crashedNode)==WAIT_INFORM_TIME) {
-            			peer.getCrashedNodes().add(crashedNode); // update the list of crashed nodes to inform others.
+            			peer.suspectRecoveryMember(crashedNode, crashEvent.getKey().getSuspectedHeartbeat());
                 		iterator_1.remove();
                 		WAIT_INFORM_TIMS.remove(crashedNode);
             		}
@@ -1291,6 +1369,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
             		pushEntry.decrementTimeout();
             		if(pushEntry.getTimeout()==0) {
 						boolean restored = pushEntry.transitionRecoveryExchangeState(RecoveryExchangeState.RESTORED);
+						pushEntry.setSuspectedHeartbeat(peer.getLastObservedRecoveryHeartbeat((BECPNode) pushEntry.getDestination()));
 						if (!restored) {
 							throw new IllegalStateException(
 							"Safety violation: sender recovery mass "
@@ -1325,7 +1404,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                         	crashedNodeBlocks.put((BECPNode) pushEntry.getDestination(), tempBlocks);
                             tempCrashedEvents_1.put(pushEntry, crashedNodeBlocks);
                         }else {
-                    		peer.getCrashedNodes().add((BECPNode) pushEntry.getDestination()); // update the list of crashed nodes to inform others.
+                    		peer.suspectRecoveryMember((BECPNode) pushEntry.getDestination(), pushEntry.getSuspectedHeartbeat());
                         }
                         
                         if(peer.getNeighborsLocalCache().contains(pushEntry.getDestination())) {
@@ -1535,15 +1614,20 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
             //--------------------------------------------- 
             //check whether if it's time to correct the system size and inform others.
             Iterator<Map.Entry<RecoveryEntry, HashMap<BECPNode, ArrayList<BECPBlock>>>> iterator = tempCrashedEvents_2.entrySet().iterator();
-            while (iterator.hasNext()) {
-                Map.Entry<RecoveryEntry, HashMap<BECPNode, ArrayList<BECPBlock>>> crashEvent = iterator.next();
+            while (iterator.hasNext()) {  
+				Map.Entry<RecoveryEntry, HashMap<BECPNode, ArrayList<BECPBlock>>> crashEvent = iterator.next();
                 HashMap<BECPNode, ArrayList<BECPBlock>> nodeBlockMap = crashEvent.getValue();
               	boolean correctSystemSize = true;
               	BECPNode crashedNode = nodeBlockMap.keySet().iterator().next();
               	ArrayList<BECPBlock> tempBlocks = nodeBlockMap.get(crashedNode);
+				if (crashEvent.getKey().isRecoveryExchangeTerminal() || peer.getLastObservedRecoveryHeartbeat(crashedNode) > crashEvent.getKey().getSuspectedHeartbeat()) {
+					iterator.remove();
+					WAIT_INFORM_TIMS.remove(crashedNode);
+					continue;
+				}
             	for(BECPBlock tempBlock:tempBlocks) {
             		BECPBlock peerCashBlock = peer.getBlockLocalCache().get(tempBlock.getHeight());
-            		if(peerCashBlock.getState()!=BECPBlock.State.COMMIT) {
+            		if (peerCashBlock != null && peerCashBlock.getHash() == tempBlock.getHash() && peerCashBlock.getState() != BECPBlock.State.COMMIT) {
             			correctSystemSize = false;
             			break;
             		}
@@ -1557,82 +1641,45 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
             		}
             		
             		if(WAIT_INFORM_TIMS.get(crashedNode)==WAIT_INFORM_TIME) {
-            			peer.getCrashedNodes().add(crashedNode); // update the list of crashed nodes to inform others.
+            			peer.suspectRecoveryMember(crashedNode, crashEvent.getKey().getSuspectedHeartbeat());
                 		iterator.remove();
                 		WAIT_INFORM_TIMS.remove(crashedNode);
             		}
             	}
             }
             //--------------------------------------------- 
-			ArrayList<RecoveryExchangeId> completedRecoveryExchangeIds = new ArrayList<>();
-			for (RecoveryExchangeId recoveryExchangeKey : peer.getRecoveryExchangeCache().keySet()) {
-				RecoveryEntry recoveryEntry = peer.getRecoveryExchangeCache().get(recoveryExchangeKey);
-				if (recoveryEntry.isRecoveryExchangeTerminal()) {
-					recoveryEntry.clearReplicaState();
-					peer.markRecoveryExchangeCompleted(recoveryExchangeKey);
-					completedRecoveryExchangeIds.add(recoveryExchangeKey);
+			for (RecoveryEntry recoveryEntry : peer.getRecoveryExchangeCache().values()) {
+				if (recoveryEntry.isRecoveryExchangeTerminal() || recoveryEntry.getRecoveryExchangeState() == RecoveryExchangeState.PROVISIONALLY_RESTORED) {
 					continue;
 				}
 				recoveryEntry.decrementTimeout();
-				if (recoveryEntry.getTimeout() == 0) {
-					boolean restored = recoveryEntry.transitionRecoveryExchangeState(RecoveryExchangeState.RESTORED);
-					if (!restored) {
-						throw new IllegalStateException("Safety violation: receiver recovery mass " + "would be restored more than once for exchange " + recoveryExchangeKey + ".");
-					}
-					if (peerBlockLocalCache.size() > 0) {
-						peerValue = peer.getValue() + recoveryEntry.getReplicaValue() - recoveryEntry.getIncomingPushValue();
-						peerWeight = peer.getWeight() + recoveryEntry.getReplicaWeight() - recoveryEntry.getIncomingPushWeight();
-						peer.setValue(peerValue);
-						peer.setWeight(peerWeight);
-						ArrayList<BECPBlock> tempBlocks = new ArrayList<>();
-						for (Integer entry : recoveryEntry.getReplicaBlockCache().keySet()) {
-							ReplicaBlock replicaBlock = recoveryEntry.getReplicaBlockCache().get(entry);
-							ReplicaBlock incomingPushBlock = recoveryEntry.getIncomingPushBlockCache().get(entry);
-							if (peerBlockLocalCache.containsKey(entry)) {
-								BECPBlock becpBlock = peerBlockLocalCache.get(entry);
-								if (becpBlock.getHash() == replicaBlock.getBlockHash()) {
-									if (becpBlock.getCycleNumber() <= recoveryEntry.getCycleNumber()) {
-										tempBlocks.add(becpBlock);
-									}
-									double incomingVp = 0.0;
-									double incomingWp = 0.0;
-									double incomingVa = 0.0;
-									double incomingWa = 0.0;
-									if (incomingPushBlock != null && incomingPushBlock.getBlockHash() == becpBlock.getHash()) {
-										incomingVp = incomingPushBlock.getVPropagation();
-										incomingWp = incomingPushBlock.getWPropagation();
-										incomingVa = incomingPushBlock.getVAgreement();
-										incomingWa = incomingPushBlock.getWAgreement();
-									}
-									becpBlock.setVPropagation(becpBlock.getVPropagation() + replicaBlock.getVPropagation() - incomingVp);
-									becpBlock.setWPropagation(becpBlock.getWPropagation() + replicaBlock.getWPropagation() - incomingWp);
-									becpBlock.setVAgreement(becpBlock.getVAgreement() + replicaBlock.getVAgreement() - incomingVa);
-									becpBlock.setWAgreement(becpBlock.getWAgreement() + replicaBlock.getWAgreement() - incomingWa);
-								}
-							}
+				if (recoveryEntry.getTimeout() == 0) {recoveryEntry.transitionRecoveryExchangeState(RecoveryExchangeState.PROVISIONALLY_RESTORED);
+					BECPNode suspectedSender = (BECPNode) recoveryEntry.getSender();
+					recoveryEntry.setSuspectedHeartbeat(peer.getLastObservedRecoveryHeartbeat(suspectedSender));
+					applyReceiverRecoveryCorrection(peer, recoveryEntry, 1);
+					ArrayList<BECPBlock> affectedBlocks = new ArrayList<>();
+					Set<Integer> heights = new HashSet<>(recoveryEntry.getReplicaBlockCache().keySet());
+					heights.addAll(recoveryEntry.getIncomingPushBlockCache().keySet());
+					for (Integer height : heights) {
+						BECPBlock block = peerBlockLocalCache.get(height);
+						ReplicaBlock pullReplica = recoveryEntry.getReplicaBlockCache().get(height);
+						ReplicaBlock pushReplica = recoveryEntry.getIncomingPushBlockCache().get(height);
+						if (block != null && block.getCycleNumber() <= recoveryEntry.getCycleNumber() && ((pullReplica != null && block.getHash() == pullReplica.getBlockHash()) || (pushReplica != null && block.getHash() == pushReplica.getBlockHash()))) {
+							affectedBlocks.add(block);
 						}
+					}
 
-						HashMap<BECPNode, ArrayList<BECPBlock>> crashedNodeBlocks = new HashMap<>();
-						crashedNodeBlocks.put((BECPNode) recoveryEntry.getSender(), tempBlocks);
-						tempCrashedEvents_2.put(recoveryEntry, crashedNodeBlocks);
+					if (affectedBlocks.isEmpty()) {
+						peer.suspectRecoveryMember(suspectedSender, recoveryEntry.getSuspectedHeartbeat());
 					} else {
-						peerValue = peer.getValue() + recoveryEntry.getReplicaValue() - recoveryEntry.getIncomingPushValue();
-						peerWeight = peer.getWeight() + recoveryEntry.getReplicaWeight() - recoveryEntry.getIncomingPushWeight();
-						peer.setValue(peerValue);
-						peer.setWeight(peerWeight);
-						peer.getCrashedNodes().add((BECPNode) recoveryEntry.getSender());
+						HashMap<BECPNode, ArrayList<BECPBlock>> event = new HashMap<>();
+						event.put(suspectedSender, affectedBlocks);
+						tempCrashedEvents_2.put(recoveryEntry, event);
 					}
-					if (peer.getNeighborsLocalCache().contains(recoveryEntry.getSender())) {
-						peer.getNeighborsLocalCache().remove(recoveryEntry.getSender());
-					}
-					recoveryEntry.clearReplicaState();
-					peer.markRecoveryExchangeCompleted(recoveryExchangeKey);
-					completedRecoveryExchangeIds.add(recoveryExchangeKey);
-				}
-			}
 
-			for (RecoveryExchangeId exchangeId : completedRecoveryExchangeIds) {
-				peer.getRecoveryExchangeCache().remove(exchangeId);
+					peer.getNeighborsLocalCache().remove(suspectedSender);
+					// Retain both replicas until the sender's outcome is known.
+				}
 			}
             //-------------------------------------
         }
@@ -1678,8 +1725,12 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                         }
                         break;
 					case CONFIRMATION:
+						if (!isParentCommittedLocally(peer, becpBlock)) {
+							break;
+						}
 						MembershipSnapshot membershipSnapshot = peer.getOrCreateMembershipSnapshot(becpBlock.getHeight());
-						boolean finalVoteRecorded = peer.recordPersistentFinalVote(becpBlock.getHeight(), becpBlock);
+						Hash savedVote = peer.getPersistentFinalVote(becpBlock.getHeight());
+						boolean finalVoteRecorded = (savedVote == null || savedVote == becpBlock.getHash()) && finalVoteWaitingPeriodElapsed(peer, becpBlock) && peer.recordPersistentFinalVote(becpBlock.getHeight(), becpBlock);
 						if (finalVoteRecorded) {
 							if (!membershipSnapshot.containsMember(peer.getNodeID())) {
 								throw new IllegalStateException(
@@ -1709,7 +1760,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 							peer.addToLocalLedger(becpBlock);
 							orderLedger(peer, peer.getLocalLedger());
 
-							if (WRITE_CONSENSUS_LOGS) {
+							if (WRITE_CONSENSUS_LOGS && writer != null) {
 								writer.println(
 										"Consensus occurred in node "
 										+ peer.getNodeID()
@@ -1734,6 +1785,7 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 						break;
                 }
             }
+			advanceReadyFinalConfirmations(peer);
             if(peerBlockLocalCache.size() > 0) {
             	//System.out.println(peerBlockLocalCache.size());
                 Iterator<Map.Entry<Integer, BECPBlock>> iterator = peerBlockLocalCache.entrySet().iterator();
@@ -2175,6 +2227,90 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 	    node.getMainCache().clear();
 	    node.getMainCache().putAll(temporaryCache); //update local main cache
 	}
+
+private boolean finalVoteWaitingPeriodElapsed(BECPNode peer, BECPBlock block) {
+    if (PTP_VOTE_GATE || FINAL_VOTE_WAIT_SECONDS == 0.0) return true;
+
+    int height = block.getHeight();
+    if (peer.getPersistentFinalVote(height) != null) {
+        finalVoteFirstSeenTimes.remove(height);
+        return true;
+    }
+
+    double now = peer.getSimulator().getSimulationTime();
+    double firstSeen = finalVoteFirstSeenTimes.computeIfAbsent(height, ignored -> now);
+    return now - firstSeen >= FINAL_VOTE_WAIT_SECONDS;
+}
+
+	private void advanceReadyFinalConfirmations(BECPNode peer) {
+		if (peer.isCrashed) {
+			finalVoteFirstSeenTimes.clear();
+			return;
+		}
+		if (!PROMPT_FINAL_VOTES) return;
+		List<BECPBlock> blocks = new ArrayList<>(peer.getBlockLocalCache().values());
+		blocks.sort(Comparator.comparingInt(BECPBlock::getHeight));
+		for (BECPBlock block : blocks) {
+			if (peer.getBlockLocalCache().get(block.getHeight()) != block) continue;
+			if (block.getState() == BECPBlock.State.COMMIT) {
+				finalVoteFirstSeenTimes.remove(block.getHeight());
+				continue;
+			}
+			// Waiting can overlap processing of the parent.
+			boolean fixedWaitElapsed = finalVoteWaitingPeriodElapsed(peer, block);
+			if ((PTP_VOTE_GATE && block.getState() != BECPBlock.State.CONFIRMATION) || !isParentCommittedLocally(peer, block)) continue;
+			MembershipSnapshot snapshot = peer.getOrCreateMembershipSnapshot(block.getHeight());
+			if (!snapshot.containsMember(peer.getNodeID())) {
+				throw new IllegalStateException("Node outside voting membership.");
+			}
+
+			Hash savedVote = peer.getPersistentFinalVote(block.getHeight());
+			if ((savedVote == null || savedVote == block.getHash()) && fixedWaitElapsed && peer.recordPersistentFinalVote(block.getHeight(), block)) {
+				peer.recordFinalConfirmation(block.getHeight(), block, peer.getNodeID());
+			}
+			learnQuorumCandidate(block, peer);
+		}
+	}
+
+	private void learnQuorumCandidate(BECPBlock candidate, BECPNode peer) {
+		if (candidate == null || candidate.getHeight() < 1) return;
+		int height = candidate.getHeight();
+		MembershipSnapshot snapshot = peer.getMembershipSnapshot(height);
+		if (snapshot == null || peer.getFinalConfirmationCount(height, candidate) < snapshot.getQuorumSize()) return;
+
+		for (BECPBlock committed : peer.getLocalLedger()) {
+			if (committed.getHeight() == height) {
+				if (committed.getHash() != candidate.getHash()) {
+					throw new IllegalStateException("Conflicting quorum at height " + height);
+				}
+				return;
+			}
+		}
+		if (!isParentCommittedLocally(peer, candidate)) return;
+
+		HashMap<Integer, BECPBlock> cache = peer.getBlockLocalCache();
+		BECPBlock previous = cache.get(height);
+		boolean replacesFork = previous != null && previous.getHash() != candidate.getHash();
+		if (replacesFork) resolveFork(cache, previous, peer);
+		BECPBlock learned = previous != null && !replacesFork ? previous : candidate.clone();
+		learned.setState(BECPBlock.State.COMMIT);
+		cache.put(height, learned);
+		this.confirmedBlocks.add((B) learned);
+		peer.addToLocalLedger(learned);
+		finalVoteFirstSeenTimes.remove(height);
+		orderLedger(peer, peer.getLocalLedger());
+		BECPScenario.consensusTimes.add(peer.getSimulator().getSimulationTime() - learned.getCreationTime());
+		if (height > peer.getLastConfirmedBlock().getHeight()) peer.setLastConfirmedBlock(learned);
+		if (replacesFork || height > peer.getCurrentPreferredBlock().getHeight()) peer.setCurrentPreferredBlock(learned);
+		setCurrentMainChainHead(this.confirmedBlocks);
+		if (WRITE_CONSENSUS_LOGS && writer != null) {
+			writer.println("Consensus occurred in node " + peer.getNodeID() + " for the block "
+					+ height + " at " + peer.getSimulator().getSimulationTime() + " with "
+					+ peer.getFinalConfirmationCount(height, learned) + "/"
+					+ snapshot.getQuorumSize() + " final confirmations.");
+			writer.flush();
+		}
+	}
 	
 	/**
 	 * Resolves duplication issues in the blockLocalCache for a BECPNode.
@@ -2216,25 +2352,30 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
                 // Remove the existing block and add the received block if conditions are met.
             	resolveFork(peerBlockLocalCache, blockPeer, peer); // remove the invalid block and its children from the local block cache.
             	//peerBlockLocalCache.remove(blockPeer.getHeight());
-            	if(!tempJoinedEvent.containsKey(blockSender)) {
-            		blockSender.setVPropagation(blockSender.getVPropagation() + 1);
-            	}
-                peerBlockLocalCache.put(blockSender.getHeight(), blockSender);
-                peer.setBlockLocalCache(peerBlockLocalCache);
-                peer.setCurrentPreferredBlock(blockSender); // update the new preferred block.
+				adoptUnconfirmedCandidate(blockSender, peer, peerBlockLocalCache);
             }
         }else{
             // Add the received block to the cache if conditions are met.
         	if((blockSender.getHeight()==1)||((blockSender.getHeight()==peer.getCurrentPreferredBlock().getHeight()+1)&&(blockSender.getParent().getCreator().nodeID==peer.getCurrentPreferredBlock().getCreator().nodeID))) {
-        		if(!tempJoinedEvent.containsKey(blockSender)) {
-        			blockSender.setVPropagation(blockSender.getVPropagation() + 1);
-        		}
-                peerBlockLocalCache.put(blockSender.getHeight(), blockSender);
-                peer.setBlockLocalCache(peerBlockLocalCache);
-                peer.setCurrentPreferredBlock(blockSender);
+				adoptUnconfirmedCandidate(blockSender, peer, peerBlockLocalCache);
         	}
         }
     }
+	private void adoptUnconfirmedCandidate(BECPBlock incoming, BECPNode peer, HashMap<Integer, BECPBlock> cache) {
+		BECPBlock local = incoming.clone();
+		// Aggregation mass is retained; readiness is local.
+		local.setState(BECPBlock.State.PROPAGATION);
+		if (tempJoinedEvent.containsKey(incoming)) {
+			tempJoinedEvent.remove(incoming);
+			tempJoinedEvent.put(local, local);
+		} else {
+			local.setVPropagation(local.getVPropagation() + 1.0);
+		}
+
+		cache.put(local.getHeight(), local);
+		peer.setBlockLocalCache(cache);
+		peer.setCurrentPreferredBlock(local);
+	}
 	/**
 	 * Resolves a blockchain fork by recursively removing all blocks in the forked branch 
 	 * starting from the specified block. This method updates the local block cache to 
@@ -2301,18 +2442,18 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
     }
 
 	private static boolean isBlockCommittedLocally(BECPNode peer, BECPBlock block) {
-			if (block == null) {
-				return false;
-			}
-
-			for (BECPBlock committedBlock : peer.getLocalLedger()) {
-				if (committedBlock.getHeight() == block.getHeight() && committedBlock.getHash() == block.getHash() && committedBlock.getState() == BECPBlock.State.COMMIT) {
-					return true;
-				}
-			}
-
+		if (block == null) {
 			return false;
 		}
+
+		for (BECPBlock committedBlock : peer.getLocalLedger()) {
+			if (committedBlock.getHeight() == block.getHeight() && committedBlock.getHash() == block.getHash() && committedBlock.getState() == BECPBlock.State.COMMIT) {
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	private void mergeRecoveredLedger(BECPNode peer, LinkedHashSet<BECPBlock> recoveredLedger) {
 		if (recoveredLedger == null) {

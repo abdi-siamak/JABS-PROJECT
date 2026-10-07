@@ -25,6 +25,7 @@ public class RecoveryEntry {
 	*/
 	private final HashMap<Integer, ReplicaBlock> incomingPushBlockCache;
 	private RecoveryExchangeState recoveryExchangeState = RecoveryExchangeState.PENDING;
+	private long suspectedHeartbeat;
 
 	public RecoveryEntry(final Node sender, final int cycleNumber, final int timeout, final double value, final double weight, final HashMap<Integer, ReplicaBlock> replicaBlockCache) {
     	this(sender, cycleNumber, timeout, value, weight, 0.0, 0.0, replicaBlockCache, new HashMap<>());
@@ -73,8 +74,7 @@ public class RecoveryEntry {
 	 * Transitions this receiver-side recovery exchange out of PENDING.
 	 *
 	 * Allowed:
-	 * PENDING -> MERGED
-	 * PENDING -> RESTORED
+	 * PENDING -> PROVISIONALLY_RESTORED -> MERGED or RESTORED
 	 *
 	 * Repeating the same terminal transition returns false.
 	 * Changing from one terminal state to the other is forbidden.
@@ -108,6 +108,29 @@ public class RecoveryEntry {
 
 	public boolean isRecoveryExchangeTerminal() {
 		return recoveryExchangeState.isTerminal();
+	}
+
+	// 1: apply the rollback.
+	// 0: apply no mass correction.
+    // -1: undo the provisional rollback.
+	public int resolveFromSender(boolean receivedPull) {
+		if (isRecoveryExchangeTerminal()) {
+			return 0;
+		}
+
+		boolean provisional = recoveryExchangeState == RecoveryExchangeState.PROVISIONALLY_RESTORED;
+		int correction = receivedPull ? (provisional ? -1 : 0) : (provisional ? 0 : 1);
+		transitionRecoveryExchangeState(receivedPull ? RecoveryExchangeState.MERGED : RecoveryExchangeState.RESTORED);
+
+		return correction;
+	}
+
+	public long getSuspectedHeartbeat() {
+		return suspectedHeartbeat;
+	}
+
+	public void setSuspectedHeartbeat(long heartbeat) {
+		suspectedHeartbeat = heartbeat;
 	}
 
 	public void clearReplicaState() {

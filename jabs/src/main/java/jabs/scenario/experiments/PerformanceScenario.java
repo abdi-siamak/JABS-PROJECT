@@ -103,7 +103,9 @@ public class PerformanceScenario extends BECPScenario {
         this.workloadRandom = new Random(seed ^ 0x6A09E667F3BCC909L);
 
         this.experimentDirectory = new File(
-                "output/journal/performance/becp-reap-plus/nodes-" + nodes + "-"+lambdaDirectory(lambda)
+                "output/journal/performance/"
+                + System.getenv().getOrDefault("PERFORMANCE_LABEL", "becp-reap-plus")
+                + "/nodes-" + nodes + "-" + lambdaDirectory(lambda)
                 + "/lambda-" + lambdaDirectory(lambda) + "/seed-" + seed);
 
         if (!experimentDirectory.exists() && !experimentDirectory.mkdirs()) {

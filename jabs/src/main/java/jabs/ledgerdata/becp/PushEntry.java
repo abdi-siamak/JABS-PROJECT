@@ -14,6 +14,7 @@ public class PushEntry {
     private int timeout;
     private RecoveryExchangeId recoveryExchangeId;
     private RecoveryExchangeState recoveryExchangeState = RecoveryExchangeState.PENDING;
+    private long suspectedHeartbeat;
 
     public PushEntry(final Node destination, final int cycleNumber, final int timeout, final double value, final double weight, final HashMap<Integer, ReplicaBlock> replicaBlockCache) {
         this.destination = destination;
@@ -91,6 +92,10 @@ public class PushEntry {
             throw new IllegalArgumentException("Recovery exchange cannot transition back to PENDING.");
         }
 
+        if (newState == RecoveryExchangeState.PROVISIONALLY_RESTORED) {
+            throw new IllegalArgumentException("Only receiver recovery may be provisional.");
+        }
+
         if (recoveryExchangeState == newState) {
             return false;
         }
@@ -111,5 +116,13 @@ public class PushEntry {
 
     public boolean isRecoveryExchangeTerminal() {
         return recoveryExchangeState.isTerminal();
+    }
+
+    public long getSuspectedHeartbeat() {
+        return suspectedHeartbeat;
+    }
+
+    public void setSuspectedHeartbeat(long heartbeat) {
+        suspectedHeartbeat = heartbeat;
     }
 }

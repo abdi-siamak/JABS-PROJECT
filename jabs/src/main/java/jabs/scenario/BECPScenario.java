@@ -175,6 +175,17 @@ public class BECPScenario extends AbstractScenario{
                 V_DATA_CONVERGENCE,
                 V_DATA_AGREEMENT,
                 WEIGHT_VALUE);
+
+        Set<Integer> initialVotingMembers = new HashSet<>();
+        for (Object networkNode : network.getAllNodes()) {
+            BECPNode node = (BECPNode) networkNode;
+            initialVotingMembers.add(node.getNodeID());
+        }
+        initialVotingMembers = Set.copyOf(initialVotingMembers);
+        for (Object networkNode : network.getAllNodes()) {
+            BECPNode node = (BECPNode) networkNode;
+            node.initializeVotingMembership(initialVotingMembers);
+        }
     }
 
     /**

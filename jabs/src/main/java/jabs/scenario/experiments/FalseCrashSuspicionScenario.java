@@ -84,6 +84,8 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
     private int targetedExchangeCycle = -1;
     private RecoveryExchangeId targetedExchangeId = null;
     private boolean senderSuspectedTarget = false;
+    private boolean senderSuspectedTargetAtTimeout = false;
+    private boolean falseSuspicionCleared = false;
     private boolean targetSuspectedSender = false;
     private boolean targetExchangeObserved = false;
     private String targetExchangeStateAtObservation = "MISSING";
@@ -217,6 +219,7 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
         simulator.putEvent(this::captureTargetedExchange, 0.001);
         simulator.putEvent(this::restoreSenderNeighborCache, CACHE_RESTORE_DELAY);
         simulator.putEvent(() -> senderPaused = true, PAUSE_SENDER_AFTER);
+        simulator.putEvent(this::observeTimeoutSuspicion, PAUSE_SENDER_AFTER + 0.01);
         simulator.putEvent(() -> targetAllowed = true, ALLOW_TARGET_AFTER);
         simulator.putEvent(this::observeFaultAndRelease, OBSERVE_AFTER);
 
@@ -273,22 +276,36 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
         sender.getNeighborsLocalCache().addAll(senderOriginalNeighbors);
     }
 
+    private void observeTimeoutSuspicion() {
+        senderSuspectedTargetAtTimeout = sender.getCrashedNodes().contains(target);
+
+        System.out.println("[Experiment 5] Timeout observation at t="
+                + simulator.getSimulationTime()
+                + " s: sender_suspected_target_at_timeout="
+                + senderSuspectedTargetAtTimeout);
+    }
+
     private void observeFaultAndRelease() {
         senderSuspectedTarget = sender.getCrashedNodes().contains(target);
+        falseSuspicionCleared = senderSuspectedTargetAtTimeout && !senderSuspectedTarget;
         targetSuspectedSender = target.getCrashedNodes().contains(sender);
         actualCrashedNodesAtObservation = countActualCrashes();
         senderCrashedSetSizeAtObservation = sender.getCrashedNodes().size();
         targetCrashedSetSizeAtObservation = target.getCrashedNodes().size();
 
-        if (targetedExchangeId != null) {
-            RecoveryEntry receiverEntry = target.getRecoveryExchangeCache().get(targetedExchangeId);
-            if (receiverEntry != null) {
-                targetExchangeObserved = true;
-                RecoveryExchangeState state = receiverEntry.getRecoveryExchangeState();
-                targetExchangeStateAtObservation = state == null ? "NULL" : state.name();
-                targetExchangeTimeoutAtObservation = receiverEntry.getTimeout();
-            }
+    if (targetedExchangeId != null) {
+        RecoveryEntry receiverEntry = target.getRecoveryExchangeCache().get(targetedExchangeId);
+        if (receiverEntry != null) {
+            targetExchangeObserved = true;
+            RecoveryExchangeState state = receiverEntry.getRecoveryExchangeState();
+            targetExchangeStateAtObservation = state == null ? "NULL" : state.name();
+            targetExchangeTimeoutAtObservation = receiverEntry.getTimeout();
+        } else if (target.isRecoveryExchangeCompleted(targetedExchangeId)) {
+            targetExchangeObserved = true;
+            targetExchangeStateAtObservation = "COMPLETED";
+            targetExchangeTimeoutAtObservation = -1;
         }
+    }
 
         observationComplete = true;
 
@@ -404,17 +421,18 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
             }
         }
 
-        boolean falseSuspicionObserved = senderSuspectedTarget;
+        boolean falseSuspicionObserved = senderSuspectedTargetAtTimeout;
         boolean noRealCrash = actualCrashedNodesAtObservation == 0 && actualCrashesFinal == 0;
         boolean delayedPullInjected = delayedPullNetwork != null && delayedPullNetwork.getDelayedPacketCount() == 1;
         boolean recoveryExchangeTracked = targetedExchangeId != null && targetExchangeObserved;
-        boolean exactOnceTerminalObserved = "RESTORED".equals(targetExchangeStateAtObservation) || "MERGED".equals(targetExchangeStateAtObservation);
+        boolean exactOnceTerminalObserved = "RESTORED".equals(targetExchangeStateAtObservation) || "MERGED".equals(targetExchangeStateAtObservation) || "COMPLETED".equals(targetExchangeStateAtObservation);
         boolean progressObserved = committedCandidate > 0;
         boolean fullyConverged = committedCandidate == experimentNumNodes;
         boolean safetyPassed =
                 baseSafetyOraclePassed
                 && observationComplete
                 && falseSuspicionObserved
+                && falseSuspicionCleared
                 && noRealCrash
                 && delayedPullInjected
                 && recoveryExchangeTracked
@@ -517,6 +535,7 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
                     + "receiver_exchange_state_observation,"
                     + "receiver_exchange_timeout_observation,"
                     + "false_suspicion_observed,"
+                    + "false_suspicion_cleared,"
                     + "no_real_crash,"
                     + "delayed_pull_injected,"
                     + "recovery_exchange_tracked,"
@@ -566,6 +585,7 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
                     + targetExchangeStateAtObservation + ","
                     + targetExchangeTimeoutAtObservation + ","
                     + falseSuspicionObserved + ","
+                    + falseSuspicionCleared + ","
                     + noRealCrash + ","
                     + delayedPullInjected + ","
                     + recoveryExchangeTracked + ","
@@ -631,6 +651,8 @@ public class FalseCrashSuspicionScenario extends BECPScenario {
             writer.write("receiver_exchange_state_observation=" + targetExchangeStateAtObservation);
             writer.newLine();
             writer.write("false_suspicion_observed="+ falseSuspicionObserved);
+            writer.newLine();
+            writer.write("false_suspicion_cleared=" + falseSuspicionCleared);
             writer.newLine();
             writer.write("no_real_crash=" + noRealCrash);
             writer.newLine();

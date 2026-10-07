@@ -11,6 +11,7 @@ package jabs.ledgerdata.becp;
  */
 public enum RecoveryExchangeState {
     PENDING,
+    PROVISIONALLY_RESTORED,
     MERGED,
     RESTORED;
 

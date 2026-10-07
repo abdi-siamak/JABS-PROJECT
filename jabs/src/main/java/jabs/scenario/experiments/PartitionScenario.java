@@ -114,7 +114,8 @@ public class PartitionScenario extends BECPScenario {
         this.experimentSeed = seed;
         this.experimentNumNodes = numOfNodes;
         this.experimentDuration = simulationStopTime;
-        this.experimentDirectory = new File("output/journal/partition-50-50/" + "nodes-" + numOfNodes + "/seed-" + seed);
+        String runLabel = System.getenv().getOrDefault("PARTITION_LABEL", "");
+        this.experimentDirectory = new File("output/journal/partition-50-50/" + (runLabel.isEmpty() ? "" : runLabel + "/") + "nodes-" + numOfNodes + "/seed-" + seed);
 
         if (!experimentDirectory.exists() && !experimentDirectory.mkdirs()) {
             throw new IllegalStateException("Could not create experiment output directory: " + experimentDirectory);
