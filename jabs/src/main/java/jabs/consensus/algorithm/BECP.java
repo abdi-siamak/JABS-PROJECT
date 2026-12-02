@@ -91,10 +91,18 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
 	}
 	public static final boolean ECP = false; // Epidemic Consensus Protocol (Data Aggregation consensus protocol)-Maximum number of blocks should be 1.
     //--------------------------------------------------------------------------------------------------
-    private static final double EPSILON_1 = 0.05d; // (ECP, REAP, PTP, ARP) - Error value (epsilon) for estimation.
-    private static final double EPSILON_2 = 0.05d; // (ECP, ARP) - Error value (epsilon) for estimation.
-    private static final int MIN_CONSECUTIVE_CYCLES_THRESHOLD = 5; // (ECP, REAP, PTP, ARP) - Minimum number of consecutive cycles threshold.
-    
+    public static final double EPSILON_1 = Double.parseDouble(System.getProperty("jabs.becp.epsilon", "0.05")); // (ECP, REAP, PTP, ARP) - Error value (epsilon) for estimation.
+    public static final double EPSILON_2 = EPSILON_1; // (ECP, ARP) - Error value (epsilon) for estimation.
+    public static final int MIN_CONSECUTIVE_CYCLES_THRESHOLD = Integer.parseInt(System.getProperty("jabs.becp.psi", "5")); // (ECP, REAP, PTP, ARP) - Minimum number of consecutive cycles threshold.
+    static {
+		if (!Double.isFinite(EPSILON_1) || EPSILON_1 <= 0.0 || EPSILON_1 >= 1.0) {
+			throw new IllegalArgumentException("Convergence epsilon must be finite and strictly between 0 and 1.");
+		}
+		if (MIN_CONSECUTIVE_CYCLES_THRESHOLD < 1) {
+			throw new IllegalArgumentException("Consecutive convergence cycles must be at least 1.");
+		}
+	}
+
 	public static final int REPUSH_TIMEOUT = Integer.getInteger("jabs.becp.repushTimeoutCycles", 2);
 	public static final int PULL_TIMEOUT = Integer.getInteger("jabs.becp.pullTimeoutCycles", 1);
 	static {
@@ -147,6 +155,10 @@ public class BECP<B extends SingleParentBlock<B>, T extends Tx<T>> extends Abstr
     public BECP(LocalBlockTree<B> localBlockTree) {
         super(localBlockTree);
         this.currentMainChainHead = localBlockTree.getGenesisBlock();
+		// Directly constructed test nodes do not have a scenario log directory.
+		if (directory == null) {
+			return;
+		}
         try {
             File file = new File(directory+"/events-log.txt");
             if (file.exists()) {

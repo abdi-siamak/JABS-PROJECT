@@ -77,7 +77,12 @@ public class BECPScenario extends AbstractScenario{
  public static final double P_V_I = 1; // vi value of a p.
  public static final double P_W_I = 1; // wi value of a p.
  // ----------------------------------------
- public static final int NEIGHBOR_CACHE_SIZE = 100; //(NCP, EMP+)-Q_max, the maximum size of neighbor local cache.
+ public static final int NEIGHBOR_CACHE_SIZE = Integer.parseInt(System.getProperty("jabs.becp.neighborCacheSize", "100")); //(NCP, EMP+)-Q_max, the maximum size of neighbor local cache.
+ static {
+    if (NEIGHBOR_CACHE_SIZE < 2) {
+        throw new IllegalArgumentException("Neighbor cache size must be at least 2.");
+    }
+ }
  public static final boolean CONTINUOUS_BLOCK_GENERATION = true; // Should nodes generate blocks continuously?
  private static final int BLOCK_GENERATION_INTERVAL = 29; // Interval between two block generations in cycles. (10 seconds = 29 cycles)
  private static final int MAX_BLOCKS_IN_LEDGERS = 99999999; // Maximum number of blocks in local ledgers (max blocks generated).

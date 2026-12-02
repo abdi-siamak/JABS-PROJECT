@@ -35,7 +35,6 @@ import jabs.scenario.BECPScenario;
  * floor(N/2)+1 nodes have locally committed that height.
  */
 public class PerformanceScenario extends BECPScenario {
-
     public static final int DEFAULT_NODES = 1000;
     public static final double DEFAULT_LAMBDA = 0.10;
     public static final double DEFAULT_WARMUP = 20.0;
@@ -55,6 +54,7 @@ public class PerformanceScenario extends BECPScenario {
     private final int quorumSize;
     private final Random workloadRandom;
     private final File experimentDirectory;
+    private final String performanceLabel;
     private BECPNode proposer;
     private final LinkedHashMap<Integer, Double> generationTimes = new LinkedHashMap<>();
     private final LinkedHashMap<Integer, Hash> generatedHashes = new LinkedHashMap<>();
@@ -67,9 +67,18 @@ public class PerformanceScenario extends BECPScenario {
     public PerformanceScenario(
             String name, long seed, int nodes, double lambda, double warmup,
             double loadDuration, double drainDuration, double monitorInterval) {
+        this(name, seed, nodes, lambda, warmup, loadDuration, drainDuration,
+                monitorInterval, System.getenv().getOrDefault("PERFORMANCE_LABEL", "becp-reap-plus"));
+    }
+    public PerformanceScenario(
+            String name, long seed, int nodes, double lambda, double warmup,
+            double loadDuration, double drainDuration, double monitorInterval,
+            String performanceLabel) {
 
         super(name, seed, nodes, warmup + loadDuration + drainDuration);
-
+        if (performanceLabel == null || performanceLabel.isBlank()) {
+            throw new IllegalArgumentException("Performance output label must not be blank.");
+        }
         if (nodes < 3) {
             throw new IllegalArgumentException("Performance experiment requires at least 3 nodes.");
         }
@@ -95,6 +104,7 @@ public class PerformanceScenario extends BECPScenario {
         this.loadDuration = loadDuration;
         this.drainDuration = drainDuration;
         this.monitorInterval = monitorInterval;
+        this.performanceLabel = performanceLabel;
         this.loadEnd = warmup + loadDuration;
         this.experimentEnd = loadEnd + drainDuration;
         this.quorumSize = (nodes / 2) + 1;
@@ -104,7 +114,7 @@ public class PerformanceScenario extends BECPScenario {
 
         this.experimentDirectory = new File(
                 "output/journal/performance/"
-                + System.getenv().getOrDefault("PERFORMANCE_LABEL", "becp-reap-plus")
+                + performanceLabel
                 + "/nodes-" + nodes + "-" + lambdaDirectory(lambda)
                 + "/lambda-" + lambdaDirectory(lambda) + "/seed-" + seed);
 
@@ -416,6 +426,25 @@ public class PerformanceScenario extends BECPScenario {
 
             writer.write("experiment=performance\n");
             writer.write("protocol=BECP-REAP+\n");
+            writer.write("parameter_controls_version=runtime-controls-v1\n");
+            writer.write("epsilon_1=" + BECP.EPSILON_1 + "\n");
+            writer.write("epsilon_2=" + BECP.EPSILON_2 + "\n");
+            writer.write("psi=" + BECP.MIN_CONSECUTIVE_CYCLES_THRESHOLD + "\n");
+            writer.write("neighbor_cache_size=" + BECPScenario.NEIGHBOR_CACHE_SIZE + "\n");
+            writer.write("cycle_time=" + BECPScenario.CYCLE_TIME + "\n");
+            writer.write("pull_timeout_cycles=" + BECP.PULL_TIMEOUT + "\n");
+            writer.write("repush_timeout_cycles=" + BECP.REPUSH_TIMEOUT + "\n");
+            writer.write("final_vote_readiness=" + BECP.getFinalVoteReadinessMode() + "\n");
+            writer.write("ptp_vote_gate=" + BECP.PTP_VOTE_GATE + "\n");
+            writer.write("final_vote_wait_seconds=" + BECP.FINAL_VOTE_WAIT_SECONDS + "\n");
+            writer.write("latency_distribution=" + jabs.network.stats.wan.WANNetworkStats.DISTRIBUTION + "\n");
+            writer.write("performance_label=" + csv(performanceLabel) + "\n");
+            if (performanceLabel.startsWith("becp-sensitivity/")) {
+                writer.write("study=sensitivity\n");
+                writer.write("sensitivity_case=" + csv(performanceLabel.substring("becp-sensitivity/".length())) + "\n");
+            }
+            writer.write("source_fingerprint=" + csv(System.getenv("JABS_SOURCE_FINGERPRINT")) + "\n");
+            writer.write("git_worktree_dirty=" + csv(System.getenv("GIT_WORKTREE_DIRTY")) + "\n");
             writer.write("seed=" + experimentSeed + "\n");
             writer.write("nodes=" + experimentNodes + "\n");
             writer.write("nominal_lambda=" + nominalLambda + "\n");
