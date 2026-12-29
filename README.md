@@ -1,55 +1,79 @@
-# JABS - Modified Version
+# JABS – Extended Blockchain Simulator
 
-This repository contains a modified version of the [JABS simulator](https://github.com/hyajam/jabs), a Java-based blockchain simulator used for simulating decentralised systems. In this version, I have implemented several changes and enhancements to the original code to better suit my PhD project on decentralised consensus for extreme-scale blockchain systems.
+This repository extends [JABS (Just Another Blockchain Simulator)](https://github.com/hyajam/jabs), a Java-based discrete-event simulator for blockchain networks.
 
-## Modifications
+I developed this extension during my PhD research on decentralised consensus in large-scale distributed systems and subsequently extended it to investigate ledger agreement, crash recovery and scalability.
 
-- **Added an implementation of PAXOS**: Implemented the classic Paxos consensus algorithm for fault-tolerant distributed systems.
-- **Added an implementation of RAFT**: Implemented the Raft consensus algorithm, designed for easier understandability and practical implementation.
-- **Added an implementation of PBFT**: Implemented Practical Byzantine Fault Tolerance (PBFT) for Byzantine fault tolerance in distributed systems.
-- **Added an implementation of Snow families**: Implemented the Snow family protocols including Slush, Snowflake, Snowball, Avalanche, Snowflake+, and Snowman for scalable and secure consensus.
-- **Added an implementation of DESC (Decentralised Extra-scale Consensus)**: Introduced DESC, also referred to as BECP (Blockchain Epidemic Consensus Protocol) in the code. It includes:
-  - SSEP (System Size Estimation Protocol)
-  - NCP (Node Cache Protocol)
-  - REAP and REAP+ (Robust Epidemic Aggregation Protocols)
-  - PTP (Phase Transition Protocol)
-- **Added ARP, an adaptive restart protocol**: Introduced ARP to enable adaptive restart of consensus protocols in dynamic environments.
-- **Added membership protocols EMP and EMP+**: Implemented EMP (Expander Membership Protocol) and its enhanced version EMP+ to handle dynamic membership in decentralised networks.
-- **Added consensus protocol ECP**: Introduced the ECP (Epidemic Consensus Protocol), which is based on the Data Aggregation consensus protocol, for decentralised systems.
-- **Added new network overlay topologies**: Added support for new network topologies, including Regular Random Graph, Regular Ring Lattice, Ring of Communities, and Undirected Regular Graph.
-- **Other changes to fit with new protocols**: Several internal changes were made to accommodate the new protocols and ensure compatibility within the simulator.
+## Implemented protocols
+
+The simulator includes implementations of the following consensus protocols:
+
+- Paxos, Raft and PBFT
+- Slush, Snowflake, Snowball, Avalanche, Snowflake+ and Snowman
+- Epidemic Consensus Protocol (ECP)
+- Blockchain Epidemic Consensus Protocol (BECP)
+
+The BECP implementation includes the following components:
+
+- System Size Estimation Protocol (SSEP)
+- Node Cache Protocol (NCP)
+- Robust Epidemic Aggregation Protocol (REAP and REAP+)
+- Phase Transition Protocol (PTP)
+- Final confirmation and block commitment
+
+The implementation also includes membership management, failure detection, recovery mechanisms and additional network topologies.
+
+## Requirements
+
+- Java 25
+- Apache Maven 3.9 or later
+- Python 3.8 or later
+- Bash
+- Git
+
+Python is used for processing experimental results.
 
 ## Installation
 
-To install and use this simulator, follow the instructions below:
+Clone the repository and compile the simulator.
 
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/abdi-siamak/JABS-PROJECT
+```bash
+git clone https://github.com/abdi-siamak/JABS-PROJECT.git
+cd JABS-PROJECT/jabs
+mvn clean compile
+```
 
-2. Install Java and Maven if you haven't already:
-   
-   [Download and install Java (version 17 or higher)](https://www.oracle.com/java/technologies/javase-jdk11-downloads.html).
-   
-   [Install Maven](https://maven.apache.org/install.html).
+## Verification
 
-4. Navigate to the repository directory and build the project with Maven:
-   ```bash
-   cd jabs-modified
-   mvn clean install
+Run the following command to execute the final-confirmation safety and REAP+ recovery tests.
 
-## Usage
+```bash
+./scripts/experiments/verify-reap-delay-fix.sh
+```
 
-5. To run the simulator, execute the following command:
-   ```bash
-   mvn exec:java -Dexec.mainClass="Main"
+## Experiments
 
-## License
+The experimental evaluation covers:
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+- Simultaneous conflicting proposals
+- Delayed preferred candidates
+- Temporary 50/50 and 60/40 network partitions
+- False crash suspicion
+- Crash recovery with persistent final votes
+- Offered load and committed throughput
+- Scalability
+- Parameter sensitivity
 
-## Acknowledgments
+Experiment scripts are available in `jabs/scripts/experiments/`.
 
-Original JABS simulator by [hyajam](https://github.com/hyajam/jabs).
-The simulator was a valuable tool for my research on decentralized consensus for blockchain systems.
+Simulation results are generated locally under `jabs/output/journal/`.
 
+Detailed instructions for reproducing the experiments are provided in [EXPERIMENTS.md](EXPERIMENTS.md).
+
+## Acknowledgements
+
+This work builds on the original [JABS simulator](https://github.com/hyajam/jabs) developed by Habib Yajam and collaborators.
+
+## Licence
+
+This project is distributed under the MIT Licence. See [LICENSE](LICENSE) and the [original JABS licence](jabs/LICENSE).

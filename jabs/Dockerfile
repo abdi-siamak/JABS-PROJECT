@@ -1,4 +1,4 @@
-FROM maven:3-openjdk-17
+FROM maven:3-eclipse-temurin-25
 
 ARG user=appuser
 ARG group=appuser
@@ -10,4 +10,4 @@ RUN groupadd -g ${gid} ${group} && useradd -u ${uid} -g ${gid} ${user}
 WORKDIR /app
 
 COPY pom.xml ./
-RUN mvn verify --fail-never
+RUN mvn -B dependency:go-offline

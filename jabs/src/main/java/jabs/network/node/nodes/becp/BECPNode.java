@@ -1,5 +1,6 @@
 package jabs.network.node.nodes.becp;
 
+import java.util.BitSet;
 import jabs.consensus.blockchain.LocalBlockTree;
 import jabs.consensus.algorithm.BECP;
 import jabs.ledgerdata.Gossip;
@@ -22,6 +23,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.Set;
 
 public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	private final LinkedHashSet<BECPBlock> localLedger; // the local ledger of the node, or the blockchain.
@@ -44,14 +46,17 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
     private Multimap<BECPNode, Integer> historyCache; // keys:[nodeID, createdTime]-(EMP+ protocol)
     private HashMap<Integer, BECPBlock> blockLocalCache; //blockID -> block (PTP & ECP)
 	private HashMap<Integer, MembershipSnapshot> membershipSnapshots; // fixed M_h for each unresolved height
+	private Set<Integer> initialVotingMembers;
 	private HashMap<Integer, Hash> persistentFinalVotes; // V_i(h): durable final vote per height
     private HashSet<Integer> unavailableFinalVoteHeights; // heights whose durable vote state could not be restored
-	private HashMap<Integer, HashMap<Hash, HashSet<Integer>>> finalConfirmations;
+	private HashMap<Integer, HashMap<Hash, BitSet>> finalConfirmations;
+	private HashMap<Integer, BECPConfirmationBitmap> finalConfirmationBitmapCache;
     private boolean criticalPushFlag; //(REAP protocol)
     private boolean convergenceFlag; //(REAP protocol)
     private ArrayList<PushEntry> pushEntriesBuffer; //(REAP & REAP+ protocols)
     private HashMap<Key, RecoveryEntry> recoveryCache; //keys:[Sender's Id, cycleNumber]-(REAP & REAP+ protocols)
 	private HashMap<RecoveryExchangeId, RecoveryEntry> recoveryExchangeCache; // REAP+ exact exchange tracking
+	private HashSet<RecoveryExchangeId> completedRecoveryExchanges = new HashSet<>();
 	private long recoveryExchangeSequence = 0; // persistent sender-local sequence for unique REAP+ exchange IDs
     private Queue<ArrayList<Double>> reapQueue; //(REAP)-the estimations queue.
     private Queue<ArrayList<Double>> ecpQueue; //(ECP)-the estimations queue.
@@ -67,6 +72,7 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	private int joinCycle;
 	private HashSet<BECPNode> crashedNodes = new HashSet<>(); // (REAP+)
 	private HashSet<BECPNode> joinedNodes = new HashSet<>(); // (REAP+)
+	private final RecoveryMembership<BECPNode> recoveryMembership = new RecoveryMembership<>();
 	
     public static final BECPBlock BECP_GENESIS_BLOCK =
             new BECPBlock( 0, 0, 0, 0, null, 0, null, BECPBlock.State.COMMIT, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -84,6 +90,7 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 		this.persistentFinalVotes = new HashMap<>();
 		this.unavailableFinalVoteHeights = new HashSet<>();
 		this.finalConfirmations = new HashMap<>();
+		this.finalConfirmationBitmapCache = new HashMap<>();
         this.neighborsLocalCache = new ArrayList<>(); // is initialized while populating the network.
         this.localLedger = new LinkedHashSet<>();
         this.setLastConfirmedBlock(BECP_GENESIS_BLOCK);
@@ -168,18 +175,29 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 		return membershipSnapshots.get(height);
 	}
 
+	public void initializeVotingMembership(Set<Integer> memberIds) {
+		if (initialVotingMembers != null || !membershipSnapshots.isEmpty()
+				|| !persistentFinalVotes.isEmpty() || !finalConfirmations.isEmpty()
+				|| !unavailableFinalVoteHeights.isEmpty()) {
+			throw new IllegalStateException("Voting membership must be initialized once before protocol activity.");
+		}
+		if (memberIds == null || memberIds.isEmpty() || !memberIds.contains(getNodeID()) || memberIds.stream().anyMatch(id -> id == null || id < 0)) {
+			throw new IllegalArgumentException("Voting membership must contain valid IDs, including this node.");
+		}
+		initialVotingMembers = Set.copyOf(memberIds);
+	}
+
 	public MembershipSnapshot getOrCreateMembershipSnapshot(int height) {
 		MembershipSnapshot existingSnapshot = membershipSnapshots.get(height);
 		if (existingSnapshot != null) {
 			return existingSnapshot;
 		}
 
-		HashSet<Integer> memberIds = new HashSet<>();
-		for (Object networkNode : this.getNetwork().getAllNodes()) {
-			memberIds.add(((Node) networkNode).getNodeID());
+		if (initialVotingMembers == null) {
+			throw new IllegalStateException("Initial voting membership is not configured.");
 		}
 
-		MembershipSnapshot newSnapshot = new MembershipSnapshot(height, memberIds);
+		MembershipSnapshot newSnapshot = new MembershipSnapshot(height, initialVotingMembers);
 		addMembershipSnapshot(newSnapshot);
 
 		return newSnapshot;
@@ -188,6 +206,9 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	public void addMembershipSnapshot(MembershipSnapshot snapshot) {
 		if (snapshot == null) {
 			throw new IllegalArgumentException("Membership snapshot cannot be null.");
+		}
+		if (initialVotingMembers != null && !initialVotingMembers.equals(snapshot.getMemberIds())) {
+			throw new IllegalStateException("Snapshot must use the initial voting membership.");
 		}
 		int height = snapshot.getHeight();
 		MembershipSnapshot existingSnapshot = membershipSnapshots.get(height);
@@ -281,7 +302,7 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 	 * @return true if this confirmer was added for the first time;
 	 *         false if the same confirmer was already counted.
 	 */
-    public boolean recordFinalConfirmation(int height, BECPBlock block, int confirmerNodeId) {
+	public boolean recordFinalConfirmation(int height, BECPBlock block, int confirmerNodeId) {
 		if (height < 1) {
 			throw new IllegalArgumentException("Final confirmation height must be greater than 0.");
 		}
@@ -295,28 +316,49 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 		}
 
 		Hash blockHash = block.getHash();
-		HashMap<Hash, HashSet<Integer>> confirmationsAtHeight = finalConfirmations.computeIfAbsent(height,key -> new HashMap<>());
-		/*
-		* A member may contribute at most one final confirmation at a given height.
-		* If this confirmer already appears under another block
-		* hash at the same height, that is an equivocation and
-		* therefore a safety violation.
-		*/
+		HashMap<Hash, BitSet> confirmationsAtHeight =
+				finalConfirmations.computeIfAbsent(height, key -> new HashMap<>());
+
 		for (Hash existingBlockHash : confirmationsAtHeight.keySet()) {
-			HashSet<Integer> existingConfirmers = confirmationsAtHeight.get(existingBlockHash);
-			if (existingConfirmers.contains(confirmerNodeId) && existingBlockHash != blockHash) {
+			BitSet existingConfirmers = confirmationsAtHeight.get(existingBlockHash);
+
+			if (existingConfirmers.get(confirmerNodeId) && existingBlockHash != blockHash) {
 				throw new IllegalStateException(
 						"Safety violation: node "
 						+ confirmerNodeId
-						+ " issued final confirmations for two "
-						+ "different blocks at height "
+						+ " issued final confirmations for two different blocks at height "
 						+ height
 						+ ".");
 			}
 		}
-		HashSet<Integer> confirmingNodes = confirmationsAtHeight.computeIfAbsent(blockHash, key -> new HashSet<>());
 
-		return confirmingNodes.add(confirmerNodeId);
+		BitSet confirmingNodes = confirmationsAtHeight.computeIfAbsent(blockHash, key -> new BitSet());
+
+		boolean alreadyConfirmed = confirmingNodes.get(confirmerNodeId);
+		confirmingNodes.set(confirmerNodeId);
+		if (!alreadyConfirmed) {
+			finalConfirmationBitmapCache.remove(height);
+		}
+
+		return !alreadyConfirmed;
+	}
+
+	/**
+	 * Clears confirmation evidence learned from other nodes while preserving
+	 * this node's own durable final votes as locally reconstructible evidence.
+	 */
+	public void clearVolatileFinalConfirmations() {
+		finalConfirmations.clear();
+		finalConfirmationBitmapCache.clear();
+
+		for (java.util.Map.Entry<Integer, Hash> persistentVote : persistentFinalVotes.entrySet()) {
+			BitSet ownConfirmation = new BitSet();
+			ownConfirmation.set(getNodeID());
+			HashMap<Hash, BitSet> confirmationsAtHeight = new HashMap<>();
+			confirmationsAtHeight.put(persistentVote.getValue(), ownConfirmation);
+
+			finalConfirmations.put(persistentVote.getKey(), confirmationsAtHeight);
+		}
 	}
 
 	public int getFinalConfirmationCount(int height, BECPBlock block) {
@@ -324,19 +366,94 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 			return 0;
 		}
 
-		HashMap<Hash, HashSet<Integer>> confirmationsAtHeight = finalConfirmations.get(height);
+		HashMap<Hash, BitSet> confirmationsAtHeight = finalConfirmations.get(height);
 
 		if (confirmationsAtHeight == null) {
 			return 0;
 		}
 
-		HashSet<Integer> confirmingNodes = confirmationsAtHeight.get(block.getHash());
+		BitSet confirmingNodes = confirmationsAtHeight.get(block.getHash());
 
 		if (confirmingNodes == null) {
 			return 0;
 		}
 
-		return confirmingNodes.size();
+		return confirmingNodes.cardinality();
+	}
+
+	public BitSet getFinalConfirmationBitmap(int height, BECPBlock block) {
+		if (block == null) {
+			return new BitSet();
+		}
+
+		HashMap<Hash, BitSet> confirmationsAtHeight = finalConfirmations.get(height);
+
+		if (confirmationsAtHeight == null) {
+			return new BitSet();
+		}
+
+		BitSet confirmingNodes = confirmationsAtHeight.get(block.getHash());
+
+		if (confirmingNodes == null) {
+			return new BitSet();
+		}
+
+		return (BitSet) confirmingNodes.clone();
+	}
+
+	public ArrayList<BECPConfirmationBitmap> getFinalConfirmationBitmaps() {
+		ArrayList<BECPConfirmationBitmap> bitmaps = new ArrayList<>();
+		for (BECPBlock block : blockLocalCache.values()) {
+			BitSet bitmap = getFinalConfirmationBitmap(block.getHeight(), block);
+
+			if (bitmap.isEmpty()) {
+				continue;
+			}
+			MembershipSnapshot snapshot = getMembershipSnapshot(block.getHeight());
+
+			if (snapshot == null) {
+				continue;
+			}
+			BECPConfirmationBitmap cached = finalConfirmationBitmapCache.get(block.getHeight());
+
+			if (cached == null || cached.getBlockHash() != block.getHash() || !cached.getSnapshotId().equals(snapshot.getSnapshotId())) {
+				cached = new BECPConfirmationBitmap(block.getHeight(), block.getHash(), snapshot.getSnapshotId(), bitmap);
+				finalConfirmationBitmapCache.put(block.getHeight(), cached);
+			}
+
+			bitmaps.add(cached);
+		}
+
+		return bitmaps;
+	}
+
+	public void mergeFinalConfirmationBitmap(BECPBlock block, BECPConfirmationBitmap confirmationBitmap) {
+		if (block == null || confirmationBitmap == null) {
+			return;
+		}
+
+		if (block.getHeight() != confirmationBitmap.getHeight()) {
+			return;
+		}
+
+		if (block.getHash() != confirmationBitmap.getBlockHash()) {
+			return;
+		}
+
+		MembershipSnapshot snapshot = getOrCreateMembershipSnapshot(block.getHeight());
+		if (!snapshot.getSnapshotId().equals(confirmationBitmap.getSnapshotId())) {
+			return;
+		}
+
+		BitSet bitmap = confirmationBitmap.getConfirmations();
+		for (int nodeId = bitmap.nextSetBit(0);
+			nodeId >= 0;
+			nodeId = bitmap.nextSetBit(nodeId + 1)) {
+
+			if (snapshot.containsMember(nodeId)) {
+				recordFinalConfirmation(block.getHeight(), block, nodeId);
+			}
+		}
 	}
 
 	public boolean hasFinalConfirmationFrom(int height, BECPBlock block, int confirmerNodeId) {
@@ -344,14 +461,15 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 			return false;
 		}
 
-		HashMap<Hash, HashSet<Integer>> confirmationsAtHeight = finalConfirmations.get(height);
+		HashMap<Hash, BitSet> confirmationsAtHeight = finalConfirmations.get(height);
+
 		if (confirmationsAtHeight == null) {
 			return false;
 		}
 
-		HashSet<Integer> confirmingNodes = confirmationsAtHeight.get(block.getHash());
+		BitSet confirmingNodes = confirmationsAtHeight.get(block.getHash());
 
-		return confirmingNodes != null && confirmingNodes.contains(confirmerNodeId);
+		return confirmingNodes != null && confirmingNodes.get(confirmerNodeId);
 	}
 
     /**
@@ -359,16 +477,61 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
      * 
      * @return The estimated value calculated based on the internal value and weight.
      */
-    public double getEstimation() { 
-    	return (value/weight)-crashedNodes.size()+joinedNodes.size(); 
-    } 
+	public double getEstimation() {
+		if (BECP.REAP_PLUS) {
+			return (value / weight) - crashedNodes.size();
+		}
+
+		return (value / weight) - crashedNodes.size() + joinedNodes.size();
+	}
+
+	public RecoveryMembership.Snapshot<BECPNode> snapshotRecoveryMembership() {
+		RecoveryMembership.Snapshot<BECPNode> snapshot = recoveryMembership.snapshot(this);
+		refreshRecoverySuspicions();
+
+		return snapshot;
+	}
+
+	public void mergeRecoveryMembership(RecoveryMembership.Snapshot<BECPNode> snapshot) {
+		if (snapshot != null && snapshot.sender() != null) {
+			recoveryMembership.merge(snapshot);
+			refreshRecoverySuspicions();
+		}
+	}
+
+	public long getLastObservedRecoveryHeartbeat(BECPNode member) {
+		return recoveryMembership.lastObservedHeartbeat(member);
+	}
+
+	public void suspectRecoveryMember(BECPNode member, long observedHeartbeat) {
+		recoveryMembership.suspect(member, observedHeartbeat);
+		refreshRecoverySuspicions();
+	}
+
+	private void refreshRecoverySuspicions() {
+		crashedNodes.clear();
+		crashedNodes.addAll(recoveryMembership.suspectedMembers());
+	}
     
     public boolean getCriticalPushFlag(){
         return criticalPushFlag;
     }
+	
     public HashMap<Key, RecoveryEntry> getRecoveryCache(){ return recoveryCache; }
 	public HashMap<RecoveryExchangeId, RecoveryEntry> getRecoveryExchangeCache() {
     	return recoveryExchangeCache;
+	}
+	public boolean isRecoveryExchangeCompleted(RecoveryExchangeId exchangeId) {
+    return exchangeId != null
+            && completedRecoveryExchanges.contains(exchangeId);
+}
+
+	public void markRecoveryExchangeCompleted(RecoveryExchangeId exchangeId) {
+		if (exchangeId == null) {
+			throw new IllegalArgumentException("Recovery exchange ID cannot be null.");
+		}
+
+		completedRecoveryExchanges.add(exchangeId);
 	}
 	public RecoveryExchangeId createRecoveryExchangeId() {
 		RecoveryExchangeId exchangeId = new RecoveryExchangeId(getNodeID(), getCycleNumber(), recoveryExchangeSequence);
@@ -402,11 +565,17 @@ public class BECPNode extends PeerBlockchainNode<BECPBlock, BECPTx>{
 		}
 
 		if (recoveryExchangeCache != null) {
-			for (RecoveryEntry recoveryEntry : recoveryExchangeCache.values()) {
+			for (java.util.Map.Entry<RecoveryExchangeId, RecoveryEntry> entry : recoveryExchangeCache.entrySet()) {
+				RecoveryEntry recoveryEntry = entry.getValue();
 				if (!recoveryEntry.isRecoveryExchangeTerminal()) {
-					recoveryEntry.transitionRecoveryExchangeState(RecoveryExchangeState.RESTORED);
+					recoveryEntry.transitionRecoveryExchangeState(
+							RecoveryExchangeState.RESTORED);
 				}
+
+				markRecoveryExchangeCompleted(entry.getKey());
 			}
+
+			recoveryExchangeCache.clear();
 		}
 	}
     public Queue<ArrayList<Double>> getReapQueue(){return reapQueue; }
