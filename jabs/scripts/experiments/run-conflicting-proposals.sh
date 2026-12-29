@@ -15,16 +15,14 @@ if [ "$#" -lt 1 ]; then
     echo
     echo "Optional environment variables:"
     echo "  NODES=1000"
-    echo "  DURATION=75"
+    echo "  DURATION=180"
     exit 1
 fi
 
 NODES="${NODES:-1000}"
-DURATION="${DURATION:-75}"
+DURATION="${DURATION:-180}"
 
-export GIT_COMMIT="$(
-    git rev-parse HEAD 2>/dev/null || echo unknown
-)"
+export GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 echo "========================================"
 echo "Experiment 1: Conflicting Proposals"
@@ -38,7 +36,6 @@ echo "Compiling..."
 mvn -q -DskipTests compile
 
 for SEED in "$@"; do
-
     echo
     echo "----------------------------------------"
     echo "Running seed $SEED"
@@ -46,6 +43,14 @@ for SEED in "$@"; do
 
     mvn -q \
         org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+        -Djabs.conflicting.proposals=3 \
+        -Djabs.becp.ssep=false \
+        -Djabs.becp.reapPlus=true \
+        -Djabs.becp.pullTimeoutCycles=8 \
+        -Djabs.becp.repushTimeoutCycles=9 \
+        -Djabs.network.latencyDistribution="${NETWORK_MODEL:-UNIFORM}" \
+        -Djabs.becp.ptpVoteGate="${PTP_GATE:-true}" \
+        -Djabs.becp.finalVoteWaitSeconds="${WAIT_SECONDS:-0.0}" \
         -Dexec.mainClass="jabs.scenario.experiments.ConflictingProposalsScenario" \
         -Dexec.args="--seed ${SEED} --nodes ${NODES} --duration ${DURATION}"
 

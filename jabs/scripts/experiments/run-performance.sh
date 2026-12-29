@@ -16,8 +16,8 @@ if [ "$#" -lt 2 ]; then
     echo "Optional environment variables:"
     echo "  NODES=1000"
     echo "  WARMUP=20"
-    echo "  LOAD_DURATION=180"
-    echo "  DRAIN=40"
+    echo "  LOAD_DURATION=120"
+    echo "  DRAIN=30"
     echo "  MONITOR_INTERVAL=0.10"
     exit 1
 fi
@@ -27,13 +27,11 @@ shift
 
 NODES="${NODES:-1000}"
 WARMUP="${WARMUP:-20}"
-LOAD_DURATION="${LOAD_DURATION:-180}"
-DRAIN="${DRAIN:-40}"
+LOAD_DURATION="${LOAD_DURATION:-120}"
+DRAIN="${DRAIN:-30}"
 MONITOR_INTERVAL="${MONITOR_INTERVAL:-0.10}"
 
-export GIT_COMMIT="$(
-    git rev-parse HEAD 2>/dev/null || echo unknown
-)"
+export GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 echo "========================================"
 echo "Experiment 7: Offered-load performance"
@@ -64,6 +62,9 @@ for SEED in "$@"; do
     mvn -q \
         -Djabs.becp.ssep=false \
         -Djabs.becp.reapPlus=true \
+        -Djabs.becp.pullTimeoutCycles=1 \
+        -Djabs.becp.repushTimeoutCycles=2 \
+        -Djabs.network.latencyDistribution=UNIFORM \
         org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
         -Dexec.mainClass="jabs.scenario.experiments.PerformanceScenario" \
         -Dexec.args="--seed ${SEED} --nodes ${NODES} --lambda ${LAMBDA} --warmup ${WARMUP} --load-duration ${LOAD_DURATION} --drain ${DRAIN} --monitor-interval ${MONITOR_INTERVAL}"

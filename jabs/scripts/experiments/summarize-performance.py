@@ -8,7 +8,6 @@ import statistics
 import sys
 from collections import defaultdict
 
-
 T_CRITICAL_975 = {
     1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
     6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
@@ -18,10 +17,8 @@ T_CRITICAL_975 = {
     26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
 }
 
-
 def as_bool(value):
     return value.strip().lower() == "true"
-
 
 def as_float(value):
     try:
@@ -29,7 +26,6 @@ def as_float(value):
         return None if math.isnan(value) else value
     except (TypeError, ValueError):
         return None
-
 
 def mean_ci95(values):
     values = [float(v) for v in values]
@@ -44,7 +40,6 @@ def mean_ci95(values):
     t = T_CRITICAL_975.get(df, 1.96)
     half = t * sd / math.sqrt(len(values))
     return mean, half
-
 
 def percentile(values, p):
     values = sorted(float(v) for v in values)
@@ -71,7 +66,7 @@ def load_rows(nodes):
     pattern = os.path.join(
         "output", "journal", "performance",
         "becp-reap-plus",
-        f"nodes-{nodes}",
+        f"nodes-{nodes}-*",
         "lambda-*",
         "seed-*",
         "summary.csv",
@@ -90,7 +85,7 @@ def load_latency_rows(nodes):
     pattern = os.path.join(
         "output", "journal", "performance",
         "becp-reap-plus",
-        f"nodes-{nodes}",
+        f"nodes-{nodes}-*",
         "lambda-*",
         "seed-*",
         "latencies.csv",
@@ -104,18 +99,13 @@ def load_latency_rows(nodes):
                 rows.append(row)
     return rows
 
-
 def main():
     nodes = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
 
     rows = load_rows(nodes)
     latency_rows = load_latency_rows(nodes)
-
     if not rows:
-        print(
-            "No performance summary.csv files found for "
-            f"{nodes} nodes."
-        )
+        print("No performance summary.csv files found for "f"{nodes} nodes.")
         sys.exit(1)
 
     groups = defaultdict(list)
@@ -129,9 +119,7 @@ def main():
 
     report = []
     report.append("")
-    report.append(
-        "Experiment 7 - Offered-Load Performance (BECP + REAP+)"
-    )
+    report.append("Experiment 7 - Offered-Load Performance (BECP + REAP+)")
     report.append(
         "-------------------------------------------------------"
     )
@@ -141,80 +129,45 @@ def main():
     for lam in sorted(groups):
         group = groups[lam]
         lat_group = latency_groups.get(lam, [])
-
         realized = [float(r["realized_lambda"]) for r in group]
         throughput = [float(r["throughput"]) for r in group]
         backlog_load = [int(r["backlog_at_load_end"]) for r in group]
         backlog_final = [int(r["backlog_final"]) for r in group]
-        uncommitted = [
-            float(r["uncommitted_fraction_final"])
-            for r in group
-        ]
+        uncommitted = [float(r["uncommitted_fraction_final"]) for r in group]
         generated = [int(r["generated_candidates"]) for r in group]
         messages = [float(r["messages"]) for r in group]
         message_bytes = [float(r["message_bytes"]) for r in group]
-
-        quorum_latencies = [
-            as_float(r["quorum_latency"])
-            for r in lat_group
-        ]
-        quorum_latencies = [
-            v for v in quorum_latencies
-            if v is not None
-        ]
-
+        quorum_latencies = [as_float(r["quorum_latency"]) for r in lat_group]
+        quorum_latencies = [v for v in quorum_latencies if v is not None]
         realized_mean, realized_ci = mean_ci95(realized)
         throughput_mean, throughput_ci = mean_ci95(throughput)
         uncommitted_mean, uncommitted_ci = mean_ci95(uncommitted)
 
-        safety_failures = sum(
-            not as_bool(r["safety_pass"])
-            for r in group
-        )
-
-        divergent_runs = sum(
-            int(r["divergent_heights"]) > 0
-            for r in group
-        )
-
+        safety_failures = sum(not as_bool(r["safety_pass"]) for r in group)
+        divergent_runs = sum(int(r["divergent_heights"]) > 0 for r in group)
         report.extend([
             f"lambda = {lam:.3f} proposals/s",
             f"  Runs found:                    {len(group)}",
             f"  Safety failures:               {safety_failures}",
             f"  Divergent runs:                {divergent_runs}",
-            (
-                "  Mean generated/run:            "
-                f"{statistics.mean(generated):.2f}"
-            ),
-            (
-                "  Realized lambda:               "
-                f"{realized_mean:.6f}"
+            ("  Mean generated/run:            "f"{statistics.mean(generated):.2f}"),
+            ("  Realized lambda:               "f"{realized_mean:.6f}"
                 + (
                     ""
                     if math.isnan(realized_ci)
                     else f" +/- {realized_ci:.6f} (95% CI)"
                 )
             ),
-            (
-                "  Committed throughput:          "
-                f"{throughput_mean:.6f}"
+            ("  Committed throughput:          "f"{throughput_mean:.6f}"
                 + (
                     ""
                     if math.isnan(throughput_ci)
                     else f" +/- {throughput_ci:.6f} (95% CI)"
                 )
             ),
-            (
-                "  Mean backlog at load end:      "
-                f"{statistics.mean(backlog_load):.2f}"
-            ),
-            (
-                "  Mean backlog final:            "
-                f"{statistics.mean(backlog_final):.2f}"
-            ),
-            (
-                "  Final uncommitted fraction:    "
-                f"{uncommitted_mean:.6f}"
+            ("  Mean backlog at load end:      "f"{statistics.mean(backlog_load):.2f}"),
+            ("  Mean backlog final:            "f"{statistics.mean(backlog_final):.2f}"),
+            ("  Final uncommitted fraction:    "f"{uncommitted_mean:.6f}"
                 + (
                     ""
                     if math.isnan(uncommitted_ci)
@@ -223,41 +176,26 @@ def main():
             ),
         ])
 
+        mean, ci = mean_ci95([r["mean_quorum_latency"] for r in group])
+        report.append(f"  Mean quorum latency: {mean:.3f} +/- {ci:.3f} s (95% CI)")
+        for metric in ("median", "p95", "p99"):
+            value = statistics.mean(float(r[f"{metric}_quorum_latency"]) for r in group)
+            report.append(f"  Mean run {metric}: {value:.3f} s")
+
         if quorum_latencies:
             report.extend([
-                (
-                    "  Pooled quorum latency mean:   "
-                    f"{statistics.mean(quorum_latencies):.6f} s"
-                ),
-                (
-                    "  Pooled quorum latency median: "
-                    f"{statistics.median(quorum_latencies):.6f} s"
-                ),
-                (
-                    "  Pooled quorum latency p95:    "
-                    f"{percentile(quorum_latencies, 0.95):.6f} s"
-                ),
-                (
-                    "  Pooled quorum latency p99:    "
-                    f"{percentile(quorum_latencies, 0.99):.6f} s"
-                ),
-                (
-                    "  Latency samples:              "
-                    f"{len(quorum_latencies)}"
-                ),
+                ("  Pooled quorum latency mean:   "f"{statistics.mean(quorum_latencies):.6f} s"),
+                ("  Pooled quorum latency median: "f"{statistics.median(quorum_latencies):.6f} s"),
+                ("  Pooled quorum latency p95:    "f"{percentile(quorum_latencies, 0.95):.6f} s"),
+                ("  Pooled quorum latency p99:    "f"{percentile(quorum_latencies, 0.99):.6f} s"),
+                ("  Latency samples:              "f"{len(quorum_latencies)}"),
             ])
         else:
             report.append("  Latency samples:              0")
 
         report.extend([
-            (
-                "  Mean messages/run:             "
-                f"{statistics.mean(messages):.2f}"
-            ),
-            (
-                "  Mean bytes/run:                "
-                f"{statistics.mean(message_bytes):.2f}"
-            ),
+            ("  Mean messages/run:             "f"{statistics.mean(messages):.2f}"),
+            ("  Mean bytes/run:                "f"{statistics.mean(message_bytes):.2f}"),
             "",
         ])
 
@@ -270,7 +208,6 @@ def main():
         f"nodes-{nodes}",
     )
     os.makedirs(root, exist_ok=True)
-
     combined_runs = os.path.join(root, "combined-runs.csv")
     clean_fields = [
         key for key in rows[0].keys()

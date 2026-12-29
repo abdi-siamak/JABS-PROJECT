@@ -2778,7 +2778,6 @@ private boolean finalVoteWaitingPeriodElapsed(BECPNode peer, BECPBlock block) {
         double coefficientOfVariance1 = standardDeviation1 / mean1;
         double coefficientOfVariance2 = standardDeviation2 / mean2;
 
-        // Calculate the overall coefficient of variance (you can choose to use either component).
         double overallCoefficientOfVariance = (coefficientOfVariance1 + coefficientOfVariance2) / 2;
 
         return overallCoefficientOfVariance;

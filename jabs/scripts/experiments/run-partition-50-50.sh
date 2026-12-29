@@ -21,10 +21,25 @@ fi
 
 NODES="${NODES:-1000}"
 DURATION="${DURATION:-90}"
+MODE="${MODE:-ptp}"
+case "$MODE" in
+    ptp)
+        PTP_GATE=true
+        WAIT_SECONDS=0.0
+        export PARTITION_LABEL="ptp"
+        ;;
+    fixed-wait)
+        PTP_GATE=false
+        WAIT_SECONDS=1.0
+        export PARTITION_LABEL="fixed-wait-1"
+        ;;
+    *)
+        echo "Invalid MODE. Use ptp or fixed-wait."
+        exit 1
+        ;;
+esac
 
-export GIT_COMMIT="$(
-    git rev-parse HEAD 2>/dev/null || echo unknown
-)"
+export GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 echo "========================================"
 echo "Experiment 3: 50/50 Partition + Healing"
@@ -39,7 +54,6 @@ echo "Compiling..."
 mvn -q -DskipTests compile
 
 for SEED in "$@"; do
-
     echo
     echo "----------------------------------------"
     echo "Running seed $SEED"
@@ -47,6 +61,13 @@ for SEED in "$@"; do
 
     mvn -q \
         org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+        -Djabs.becp.ssep=false \
+        -Djabs.becp.reapPlus=true \
+        -Djabs.becp.pullTimeoutCycles=8 \
+        -Djabs.becp.repushTimeoutCycles=9 \
+        -Djabs.network.latencyDistribution=UNIFORM \
+        -Djabs.becp.ptpVoteGate="${PTP_GATE}" \
+        -Djabs.becp.finalVoteWaitSeconds="${WAIT_SECONDS}" \
         -Dexec.mainClass="jabs.scenario.experiments.PartitionScenario" \
         -Dexec.args="--seed ${SEED} --nodes ${NODES} --duration ${DURATION}"
 

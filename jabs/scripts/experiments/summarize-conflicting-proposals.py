@@ -7,7 +7,6 @@ import os
 import statistics
 import sys
 
-
 def read_runs(root):
     pattern = os.path.join(root, "seed-*", "summary.csv")
     rows = []
@@ -23,7 +22,6 @@ def read_runs(root):
 def as_bool(value):
     return value.strip().lower() == "true"
 
-
 def as_float(value):
     try:
         number = float(value)
@@ -33,7 +31,6 @@ def as_float(value):
     except (TypeError, ValueError):
         return None
 
-
 def build_summary(
         nodes,
         runs,
@@ -41,6 +38,8 @@ def build_summary(
         progress_runs,
         a_wins,
         b_wins,
+        c_wins,
+        other_wins,
         no_commit,
         divergent,
         latencies,
@@ -57,21 +56,17 @@ def build_summary(
         f"Runs with progress:    {progress_runs}",
         f"Candidate A wins:      {a_wins}",
         f"Candidate B wins:      {b_wins}",
+        f"Candidate C wins:      {c_wins}",
+        f"Other wins:            {other_wins}",
         f"No commit:             {no_commit}",
         f"Divergent commits:     {divergent}",
     ]
 
     if latencies:
-        lines.append(
-            "Mean commit latency:   "
-            f"{statistics.mean(latencies):.6f} s"
-        )
+        lines.append("Mean commit latency:   " f"{statistics.mean(latencies):.6f} s")
 
         if len(latencies) > 1:
-            lines.append(
-                "Latency std. dev.:    "
-                f"{statistics.stdev(latencies):.6f} s"
-            )
+            lines.append("Latency std. dev.:    " f"{statistics.stdev(latencies):.6f} s")
 
     lines.extend([
         "Mean messages/run:      "
@@ -85,14 +80,25 @@ def build_summary(
 
 def main():
     nodes = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
-
-    root = os.path.join(
-        "output",
-        "journal",
-        "conflicting-proposals",
-        f"nodes-{nodes}",
+    pattern = (
+        f"output/journal/conflicting-proposals/"
+        f"**/nodes-{nodes}/seed-*/summary.csv"
     )
 
+    roots = sorted({
+        os.path.dirname(os.path.dirname(f))
+        for f in glob.glob(pattern, recursive=True)
+    })
+
+    if not roots:
+        sys.exit(f"No summaries found for {nodes} nodes.")
+
+    for root in roots:
+        print(root)
+        summarize(root, nodes)
+
+
+def summarize(root, nodes):
     runs = read_runs(root)
 
     if not runs:
@@ -111,6 +117,8 @@ def main():
 
     a_wins = sum(row["winner"] == "A" for row in runs)
     b_wins = sum(row["winner"] == "B" for row in runs)
+    c_wins = sum(row["winner"] == "C" for row in runs)
+    other_wins = sum(row["winner"] == "OTHER" for row in runs)
     no_commit = sum(row["winner"] == "NONE" for row in runs)
     divergent = sum(row["winner"] == "DIVERGENT" for row in runs)
 
@@ -130,6 +138,8 @@ def main():
         progress_runs,
         a_wins,
         b_wins,
+        c_wins,
+        other_wins,
         no_commit,
         divergent,
         latencies,

@@ -34,8 +34,7 @@ def mean_float(rows, field):
 
 def main():
     nodes = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
-    root = os.path.join(
-        "output", "journal", "crash-recovery", f"nodes-{nodes}")
+    root = os.path.join("output", "journal", "crash-recovery", f"nodes-{nodes}")
 
     runs = read_runs(root)
     if not runs:
@@ -110,32 +109,20 @@ def main():
         f"Fully converged runs:             {converged}",
         f"Divergent commit runs:            {divergent}",
         f"Runs ending with crashed nodes:   {final_crash_runs}",
-        (
-            "Mean committed A nodes/run:      "
-            f"{mean_int(runs, 'committed_a_nodes'):.2f}"
+        ("Mean committed A nodes/run:      " f"{mean_int(runs, 'committed_a_nodes'):.2f}"
         ),
-        (
-            "Mean committed other/run:        "
-            f"{mean_int(runs, 'committed_other_nodes'):.2f}"
+        ("Mean committed other/run:        " f"{mean_int(runs, 'committed_other_nodes'):.2f}"
         ),
-        (
-            "Mean vote-observation time:      "
-            f"{mean_float(runs, 'vote_observed_time'):.6f} s"
+        ("Mean vote-observation time:      " f"{mean_float(runs, 'vote_observed_time'):.6f} s"
         ),
-        (
-            "Mean recovery time:              "
-            f"{mean_float(runs, 'recovery_time'):.6f} s"
+        ("Mean recovery time:              " f"{mean_float(runs, 'recovery_time'):.6f} s"
         ),
     ]
 
     if latencies:
-        lines.append(
-            "Mean commit latency:              "
-            f"{statistics.mean(latencies):.6f} s")
+        lines.append("Mean commit latency:              " f"{statistics.mean(latencies):.6f} s")
         if len(latencies) > 1:
-            lines.append(
-                "Latency std. dev.:              "
-                f"{statistics.stdev(latencies):.6f} s")
+            lines.append("Latency std. dev.:              " f"{statistics.stdev(latencies):.6f} s")
 
     messages = [float(row["messages"]) for row in runs]
     message_bytes = [float(row["message_bytes"]) for row in runs]

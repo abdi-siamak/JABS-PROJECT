@@ -16,9 +16,7 @@ fi
 NODES="${NODES:-1000}"
 DURATION="${DURATION:-60}"
 
-export GIT_COMMIT="$(
-    git rev-parse HEAD 2>/dev/null || echo unknown
-)"
+export GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 echo "========================================"
 echo "Experiment 6: Crash/Recovery Persistent Vote"
@@ -47,6 +45,10 @@ for SEED in "$@"; do
     mvn -q \
         -Djabs.becp.ssep=false \
         -Djabs.becp.reapPlus=true \
+        -Djabs.becp.pullTimeoutCycles=1 \
+        -Djabs.becp.repushTimeoutCycles=2 \
+        -Djabs.network.latencyDistribution=UNIFORM \
+        -Djabs.becp.ptpVoteGate=true \
         org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
         -Dexec.mainClass="jabs.scenario.experiments.CrashRecoveryPersistentVoteScenario" \
         -Dexec.args="--seed ${SEED} --nodes ${NODES} --duration ${DURATION}"

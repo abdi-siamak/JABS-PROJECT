@@ -22,9 +22,7 @@ fi
 NODES="${NODES:-1000}"
 DURATION="${DURATION:-90}"
 
-export GIT_COMMIT="$(
-    git rev-parse HEAD 2>/dev/null || echo unknown
-)"
+export GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 echo "========================================"
 echo "Experiment 4: 60/40 Partition + Healing"
@@ -39,7 +37,6 @@ echo "Compiling..."
 mvn -q -DskipTests compile
 
 for SEED in "$@"; do
-
     echo
     echo "----------------------------------------"
     echo "Running seed $SEED"
@@ -47,6 +44,12 @@ for SEED in "$@"; do
 
     mvn -q \
         org.codehaus.mojo:exec-maven-plugin:3.5.0:java \
+        -Djabs.becp.ssep=false \
+        -Djabs.becp.reapPlus=true \
+        -Djabs.becp.pullTimeoutCycles=8 \
+        -Djabs.becp.repushTimeoutCycles=9 \
+        -Djabs.network.latencyDistribution=UNIFORM \
+        -Djabs.becp.ptpVoteGate=true \
         -Dexec.mainClass="jabs.scenario.experiments.Partition6040Scenario" \
         -Dexec.args="--seed ${SEED} --nodes ${NODES} --duration ${DURATION}"
 

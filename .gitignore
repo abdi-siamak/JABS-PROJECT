@@ -1,5 +1,49 @@
 # macOS
 .DS_Store
+._*
+__MACOSX/
 
-# VS Code settings
+# IDE settings
 .vscode/
+.idea/
+.metadata/
+.settings/
+.classpath
+.project
+*.iml
+*.eml
+*.userlibraries
+
+# Java and Maven
+target/
+*.class
+dependency-reduced-pom.xml
+
+# Generated documentation
+javadoc/
+/jabs/docs/_build/
+
+# Local libraries
+/jabs/Excel Library/
+
+# Simulation outputs and experimental results
+output/
+results/
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Local archives
+*.zip
+*.tar.gz
+
+# GitHub Java modernization tools
+.github/modernize/

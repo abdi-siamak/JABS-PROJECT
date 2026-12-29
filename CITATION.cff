@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+message: "If you use this extension, please cite this repository and the original JABS publication."
+
+type: software
+title: "JABS – Extended Blockchain Simulator"
+
+authors:
+  - family-names: "Abdi"
+    given-names: "Siamak"
+
+repository-code: "https://github.com/abdi-siamak/JABS-PROJECT"
+
+license: MIT
+
+keywords:
+  - blockchain
+  - distributed systems
+  - consensus protocols
+  - epidemic algorithms
+  - discrete-event simulation
+  - fault tolerance
+
+references:
+  - type: article
+    authors:
+      - family-names: "Yajam"
+        given-names: "Habib"
+      - family-names: "Ebadi"
+        given-names: "Elnaz"
+      - family-names: "Akhaee"
+        given-names: "Mohammad Ali"
+    title: "JABS: A Blockchain Simulator for Researching Consensus Algorithms"
+    journal: "IEEE Transactions on Network Science and Engineering"
+    year: 2024
+    volume: 11
+    issue: 1
+    start: 3
+    end: 13
+    doi: "10.1109/TNSE.2023.3282916"
